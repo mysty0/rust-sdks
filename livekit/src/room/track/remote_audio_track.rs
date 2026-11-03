@@ -79,6 +79,18 @@ impl RemoteAudioTrack {
         self.inner.rtc_track.set_enabled(false);
     }
 
+    /// Sets how loud this participant's track plays on the local speakers, in `0.0..=10.0`
+    /// (`1.0` is unchanged, `0.0` silent; out-of-range values are clamped). Applied to this
+    /// track alone, before the audio device mixes it with the others.
+    pub fn set_volume(&self, volume: f64) {
+        self.rtc_track().set_volume(volume);
+    }
+
+    /// The volume last set with [`set_volume`](Self::set_volume) (`1.0` by default).
+    pub fn volume(&self) -> f64 {
+        self.rtc_track().volume()
+    }
+
     pub fn is_muted(&self) -> bool {
         self.inner.info.read().muted
     }
