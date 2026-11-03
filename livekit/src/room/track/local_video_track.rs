@@ -337,6 +337,41 @@ impl LocalVideoTrack {
         super::update_info(&self.inner, &Track::LocalVideo(self.clone()), info);
     }
 
+    /// Change the encoder's limits on this track while it is published, without republishing.
+    ///
+    /// `None` leaves that limit as it is. The limits go to **every** encoding of the sender, so
+    /// this is meant for a track published with a single layer (`simulcast: false`, e.g. a
+    /// screen share); on a simulcast track it would give every layer the same cap.
+    ///
+    /// Errors when the track is not published yet, or the sender refuses the parameters.
+    pub fn set_encoding_limits(
+        &self,
+        max_bitrate: Option<u64>,
+        max_framerate: Option<f64>,
+    ) -> RoomResult<()> {
+        let transceiver = self.transceiver().ok_or_else(|| {
+            RoomError::Internal("cannot set encoding limits: the track is not published".into())
+        })?;
+        let sender = transceiver.sender();
+        let mut params = sender.parameters();
+        if params.encodings.is_empty() {
+            return Err(RoomError::Internal(
+                "cannot set encoding limits: the sender has no encodings".into(),
+            ));
+        }
+        for encoding in &mut params.encodings {
+            if let Some(bitrate) = max_bitrate {
+                encoding.max_bitrate = Some(bitrate);
+            }
+            if let Some(framerate) = max_framerate {
+                encoding.max_framerate = Some(framerate);
+            }
+        }
+        sender
+            .set_parameters(params)
+            .map_err(|e| RoomError::Internal(format!("failed to set sender parameters: {}", e)))
+    }
+
     /// Returns a snapshot of each simulcast layer's RID, quality, and active state.
     /// Useful for diagnostics / HUD display.
     /// Returns an empty vec if no transceiver is set, or if the sender has no encodings yet.
