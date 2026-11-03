@@ -23,6 +23,12 @@
 #include "rust/cxx.h"
 
 namespace livekit_ffi {
+class AudioDeviceController;
+struct CaptureLevelWrapper;
+}  // namespace livekit_ffi
+#include "webrtc-sys/src/audio_device_controller.rs.h"
+
+namespace livekit_ffi {
 
 class RtcRuntime;
 
@@ -84,6 +90,10 @@ class AudioDeviceController {
   void release_platform_adm() const;
   int platform_adm_ref_count() const;
   bool is_platform_adm_active() const;
+
+  // Capture level (speaking indicator): reports every captured 10 ms buffer.
+  void set_capture_level_observer(rust::Box<CaptureLevelWrapper> observer) const;
+  void clear_capture_level_observer() const;
 
  private:
   // The AdmProxy marshals its calls onto the runtime's worker thread, keep

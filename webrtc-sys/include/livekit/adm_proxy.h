@@ -16,7 +16,13 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,10 +34,168 @@
 #include "livekit/synthetic_audio_device.h"
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/audio_device/include/audio_device_defines.h"
+#include "rtc_base/synchronization/mutex.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/thread_annotations.h"
 
 namespace livekit_ffi {
+
+/// Level of one captured buffer, in dBFS (0 = full scale, -100 = silence).
+using CaptureLevelCallback = std::function<void(float rms_dbfs, float peak_dbfs)>;
+
+/// A pass-through `AudioTransport` that sits between the platform ADM and
+/// WebRTC's audio pipeline and reports the level of every captured buffer.
+///
+/// It sees the microphone signal as the device delivers it: before WebRTC's
+/// audio processing (AEC, noise suppression, AGC) and before the track's
+/// mute/enable state is applied. That is what a "speaking" indicator needs,
+/// with no network round trip. Everything is forwarded unchanged.
+///
+/// `RecordedDataIsAvailable` runs on the ADM's capture thread; the callback is
+/// invoked there, so it must be cheap and must not block.
+class CaptureLevelTap : public webrtc::AudioTransport {
+ public:
+  /// The transport that receives everything. Set from the worker thread
+  /// while no capture or playout is running (WebRTC's own contract for
+  /// `RegisterAudioCallback`).
+  void set_inner(webrtc::AudioTransport* inner) {
+    inner_.store(inner, std::memory_order_release);
+  }
+
+  void set_callback(CaptureLevelCallback callback) {
+    auto shared = callback ? std::make_shared<CaptureLevelCallback>(
+                                 std::move(callback))
+                           : nullptr;
+    webrtc::MutexLock lock(&mutex_);
+    callback_ = std::move(shared);
+    has_callback_.store(callback_ != nullptr, std::memory_order_release);
+  }
+
+  int32_t RecordedDataIsAvailable(const void* audioSamples,
+                                  size_t nSamples,
+                                  size_t nBytesPerSample,
+                                  size_t nChannels,
+                                  uint32_t samplesPerSec,
+                                  uint32_t totalDelayMS,
+                                  int32_t clockDrift,
+                                  uint32_t currentMicLevel,
+                                  bool keyPressed,
+                                  uint32_t& newMicLevel) override {
+    Observe(audioSamples, nSamples, nBytesPerSample, nChannels);
+    auto* inner = inner_.load(std::memory_order_acquire);
+    if (!inner) {
+      newMicLevel = currentMicLevel;
+      return 0;
+    }
+    return inner->RecordedDataIsAvailable(
+        audioSamples, nSamples, nBytesPerSample, nChannels, samplesPerSec,
+        totalDelayMS, clockDrift, currentMicLevel, keyPressed, newMicLevel);
+  }
+
+  int32_t RecordedDataIsAvailable(
+      const void* audioSamples,
+      size_t nSamples,
+      size_t nBytesPerSample,
+      size_t nChannels,
+      uint32_t samplesPerSec,
+      uint32_t totalDelayMS,
+      int32_t clockDrift,
+      uint32_t currentMicLevel,
+      bool keyPressed,
+      uint32_t& newMicLevel,
+      std::optional<int64_t> estimatedCaptureTimeNS) override {
+    Observe(audioSamples, nSamples, nBytesPerSample, nChannels);
+    auto* inner = inner_.load(std::memory_order_acquire);
+    if (!inner) {
+      newMicLevel = currentMicLevel;
+      return 0;
+    }
+    return inner->RecordedDataIsAvailable(
+        audioSamples, nSamples, nBytesPerSample, nChannels, samplesPerSec,
+        totalDelayMS, clockDrift, currentMicLevel, keyPressed, newMicLevel,
+        estimatedCaptureTimeNS);
+  }
+
+  int32_t NeedMorePlayData(size_t nSamples,
+                           size_t nBytesPerSample,
+                           size_t nChannels,
+                           uint32_t samplesPerSec,
+                           void* audioSamples,
+                           size_t& nSamplesOut,
+                           int64_t* elapsed_time_ms,
+                           int64_t* ntp_time_ms) override {
+    auto* inner = inner_.load(std::memory_order_acquire);
+    if (!inner) {
+      std::memset(audioSamples, 0, nSamples * nBytesPerSample);
+      nSamplesOut = nSamples;
+      return 0;
+    }
+    return inner->NeedMorePlayData(nSamples, nBytesPerSample, nChannels,
+                                   samplesPerSec, audioSamples, nSamplesOut,
+                                   elapsed_time_ms, ntp_time_ms);
+  }
+
+  void PullRenderData(int bits_per_sample,
+                      int sample_rate,
+                      size_t number_of_channels,
+                      size_t number_of_frames,
+                      void* audio_data,
+                      int64_t* elapsed_time_ms,
+                      int64_t* ntp_time_ms) override {
+    auto* inner = inner_.load(std::memory_order_acquire);
+    if (!inner) {
+      std::memset(audio_data, 0,
+                  number_of_frames * number_of_channels *
+                      (static_cast<size_t>(bits_per_sample) / 8));
+      return;
+    }
+    inner->PullRenderData(bits_per_sample, sample_rate, number_of_channels,
+                          number_of_frames, audio_data, elapsed_time_ms,
+                          ntp_time_ms);
+  }
+
+ private:
+  static float ToDbfs(double linear) {
+    // linear is relative to full scale (1.0). Floor at -100 dBFS.
+    return linear <= 1e-5 ? -100.0f
+                          : static_cast<float>(20.0 * std::log10(linear));
+  }
+
+  void Observe(const void* samples,
+               size_t n_samples,
+               size_t bytes_per_sample,
+               size_t channels) {
+    if (!has_callback_.load(std::memory_order_acquire) || !samples ||
+        channels == 0 || n_samples == 0 ||
+        bytes_per_sample != sizeof(int16_t) * channels) {
+      return;  // only 16-bit PCM is reported
+    }
+    std::shared_ptr<CaptureLevelCallback> callback;
+    {
+      webrtc::MutexLock lock(&mutex_);
+      callback = callback_;
+    }
+    if (!callback) {
+      return;
+    }
+    const auto* pcm = static_cast<const int16_t*>(samples);
+    const size_t count = n_samples * channels;
+    double sum_squares = 0.0;
+    int peak = 0;
+    for (size_t i = 0; i < count; ++i) {
+      const int v = pcm[i] < 0 ? -static_cast<int>(pcm[i]) : pcm[i];
+      sum_squares += static_cast<double>(v) * static_cast<double>(v);
+      peak = std::max(peak, v);
+    }
+    const double rms = std::sqrt(sum_squares / static_cast<double>(count));
+    (*callback)(ToDbfs(rms / 32768.0), ToDbfs(peak / 32768.0));
+  }
+
+  std::atomic<webrtc::AudioTransport*> inner_{nullptr};
+  std::atomic<bool> has_callback_{false};
+  webrtc::Mutex mutex_;
+  std::shared_ptr<CaptureLevelCallback> callback_ RTC_GUARDED_BY(mutex_);
+};
 
 /// ADM Proxy that manages synthetic and platform audio modes.
 ///
@@ -317,6 +481,17 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // Audio transport callback (registered by WebRTC)
   webrtc::AudioTransport* audio_transport_ RTC_GUARDED_BY(worker_thread_) =
       nullptr;
+
+ public:
+  /// Report the level of every captured microphone buffer to `callback`, on
+  /// the capture thread (an empty function turns it off). Only the platform
+  /// ADM's capture is observed.
+  void SetCaptureLevelCallback(CaptureLevelCallback callback);
+
+ private:
+  // Sits between the platform ADM and `audio_transport_`: forwards
+  // everything, reports capture levels. Thread-safe on its own.
+  CaptureLevelTap capture_tap_;
 
   // State tracking
   bool playing_ RTC_GUARDED_BY(worker_thread_) = false;
