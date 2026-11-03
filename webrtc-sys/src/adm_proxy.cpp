@@ -136,8 +136,10 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
 
   // WebRTC registered its audio transport before the ADM existed,
   // pass it along so recorded audio actually reaches the pipeline
+  // (through the capture-level tap, which forwards it unchanged)
   if (audio_transport_) {
-    platform_adm_->RegisterAudioCallback(audio_transport_);
+    capture_tap_.set_inner(audio_transport_);
+    platform_adm_->RegisterAudioCallback(&capture_tap_);
   }
 
   // Re-apply any device selection made before the ADM existed
@@ -338,16 +340,23 @@ int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
   return RunOnWorker([this, transport] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     audio_transport_ = transport;
+    capture_tap_.set_inner(transport);
 
-    // Register with both ADMs so they're ready when we switch modes
+    // Register with both ADMs so they're ready when we switch modes. The
+    // platform ADM goes through the capture-level tap.
     if (synthetic_adm_) {
       synthetic_adm_->RegisterAudioCallback(transport);
     }
     if (platform_adm_) {
-      platform_adm_->RegisterAudioCallback(transport);
+      platform_adm_->RegisterAudioCallback(transport ? &capture_tap_
+                                                     : nullptr);
     }
     return 0;
   });
+}
+
+void AdmProxy::SetCaptureLevelCallback(CaptureLevelCallback callback) {
+  capture_tap_.set_callback(std::move(callback));
 }
 
 int32_t AdmProxy::Init() {

@@ -274,4 +274,20 @@ bool AudioDeviceController::is_platform_adm_active() const {
   return adm_proxy_->is_platform_adm_active();
 }
 
+void AudioDeviceController::set_capture_level_observer(
+    rust::Box<CaptureLevelWrapper> observer) const {
+  // The tap invokes the callback from the capture thread and may copy it, so
+  // the Rust box lives in a shared_ptr the lambda keeps alive.
+  auto shared =
+      std::make_shared<rust::Box<CaptureLevelWrapper>>(std::move(observer));
+  adm_proxy_->SetCaptureLevelCallback(
+      [shared](float rms_dbfs, float peak_dbfs) {
+        (*shared)->on_level(rms_dbfs, peak_dbfs);
+      });
+}
+
+void AudioDeviceController::clear_capture_level_observer() const {
+  adm_proxy_->SetCaptureLevelCallback(nullptr);
+}
+
 }  // namespace livekit_ffi

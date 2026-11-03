@@ -132,6 +132,10 @@ mod tests {
 }
 
 pub mod native {
+    use std::sync::Arc;
+
+    pub use webrtc_sys::audio_device_controller::CaptureLevelObserver;
+
     use super::PeerConnectionFactory;
     use crate::{
         audio_source::native::NativeAudioSource, audio_track::RtcAudioTrack,
@@ -203,6 +207,11 @@ pub mod native {
         fn release_platform_adm(&self);
         fn platform_adm_ref_count(&self) -> i32;
         fn is_platform_adm_active(&self) -> bool;
+
+        // Capture level: the level of every captured microphone buffer (10 ms),
+        // on the capture thread, before audio processing.
+        fn set_capture_level_observer(&self, observer: Arc<dyn CaptureLevelObserver>);
+        fn clear_capture_level_observer(&self);
     }
 
     impl PeerConnectionFactoryExt for PeerConnectionFactory {
@@ -344,6 +353,14 @@ pub mod native {
 
         fn is_platform_adm_active(&self) -> bool {
             self.handle.is_platform_adm_active()
+        }
+
+        fn set_capture_level_observer(&self, observer: Arc<dyn CaptureLevelObserver>) {
+            self.handle.set_capture_level_observer(observer)
+        }
+
+        fn clear_capture_level_observer(&self) {
+            self.handle.clear_capture_level_observer()
         }
     }
 }

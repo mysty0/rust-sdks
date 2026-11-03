@@ -66,6 +66,39 @@ pub mod ffi {
         fn release_platform_adm(self: &AudioDeviceController);
         fn platform_adm_ref_count(self: &AudioDeviceController) -> i32;
         fn is_platform_adm_active(self: &AudioDeviceController) -> bool;
+
+        fn set_capture_level_observer(
+            self: &AudioDeviceController,
+            observer: Box<CaptureLevelWrapper>,
+        );
+        fn clear_capture_level_observer(self: &AudioDeviceController);
+    }
+
+    extern "Rust" {
+        type CaptureLevelWrapper;
+
+        fn on_level(self: &CaptureLevelWrapper, rms_dbfs: f32, peak_dbfs: f32);
+    }
+}
+
+/// Receives the level of every captured microphone buffer (10 ms), in dBFS
+/// (0 = full scale, -100 = silence). Called on the audio capture thread: be
+/// quick, never block.
+pub trait CaptureLevelObserver: Send + Sync {
+    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32);
+}
+
+pub struct CaptureLevelWrapper {
+    observer: std::sync::Arc<dyn CaptureLevelObserver>,
+}
+
+impl CaptureLevelWrapper {
+    pub fn new(observer: std::sync::Arc<dyn CaptureLevelObserver>) -> Self {
+        Self { observer }
+    }
+
+    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32) {
+        self.observer.on_level(rms_dbfs, peak_dbfs);
     }
 }
 

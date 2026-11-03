@@ -1385,6 +1385,46 @@ impl PlatformAudio {
         }
         Ok(())
     }
+
+    /// Calls `callback` with the level of every captured microphone buffer
+    /// (10 ms), replacing any earlier callback.
+    ///
+    /// The level is measured as the device delivers it: before echo
+    /// cancellation, noise suppression and gain control, and regardless of
+    /// whether the published track is muted. It is what a local "speaking"
+    /// indicator or input meter needs, with no round trip to the server.
+    ///
+    /// `callback` runs on the audio capture thread: keep it short and never
+    /// block in it. There is one callback per process, shared by every
+    /// [`PlatformAudio`] clone; clear it with
+    /// [`clear_capture_level_callback`](Self::clear_capture_level_callback).
+    pub fn set_capture_level_callback(&self, callback: impl Fn(CaptureLevel) + Send + Sync + 'static) {
+        struct Adapter<F>(F);
+        impl<F: Fn(CaptureLevel) + Send + Sync> libwebrtc::peer_connection_factory::native::CaptureLevelObserver
+            for Adapter<F>
+        {
+            fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32) {
+                (self.0)(CaptureLevel { rms_dbfs, peak_dbfs });
+            }
+        }
+        self.handle.runtime.set_capture_level_observer(Arc::new(Adapter(callback)));
+    }
+
+    /// Stops the callback set by
+    /// [`set_capture_level_callback`](Self::set_capture_level_callback).
+    pub fn clear_capture_level_callback(&self) {
+        self.handle.runtime.clear_capture_level_observer();
+    }
+}
+
+/// The level of one captured 10 ms microphone buffer, in dBFS: 0 is full
+/// scale, -100 is digital silence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureLevel {
+    /// Root-mean-square level of the buffer.
+    pub rms_dbfs: f32,
+    /// Level of the loudest sample in the buffer.
+    pub peak_dbfs: f32,
 }
 
 impl fmt::Debug for PlatformAudio {

@@ -278,6 +278,9 @@ fn main() {
             }
 
             if x86 || arm {
+                // The decision below depends on this variable: without this line cargo keeps
+                // a stale build (no NVENC) after CUDA_HOME is set.
+                println!("cargo:rerun-if-env-changed=CUDA_HOME");
                 let cuda_home = PathBuf::from(match env::var("CUDA_HOME") {
                     Ok(p) => p,
                     Err(_) => "/usr/local/cuda".to_owned(),

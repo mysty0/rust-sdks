@@ -319,6 +319,21 @@ impl LkRuntime {
     pub(crate) fn is_platform_adm_active(&self) -> bool {
         self.pc_factory.is_platform_adm_active()
     }
+
+    /// Report the level of every captured microphone buffer to `observer`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_capture_level_observer(
+        &self,
+        observer: Arc<dyn libwebrtc::peer_connection_factory::native::CaptureLevelObserver>,
+    ) {
+        self.pc_factory.set_capture_level_observer(observer)
+    }
+
+    /// Stop reporting capture levels.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_capture_level_observer(&self) {
+        self.pc_factory.clear_capture_level_observer()
+    }
 }
 
 #[cfg(test)]

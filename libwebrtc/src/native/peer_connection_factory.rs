@@ -17,7 +17,10 @@ use std::sync::Arc;
 use cxx::{SharedPtr, UniquePtr};
 use lazy_static::lazy_static;
 use parking_lot::Mutex;
-use webrtc_sys::{peer_connection_factory as sys_pcf, rtc_error as sys_err, webrtc as sys_rtc};
+use webrtc_sys::{
+    audio_device_controller::{CaptureLevelObserver, CaptureLevelWrapper},
+    peer_connection_factory as sys_pcf, rtc_error as sys_err, webrtc as sys_rtc,
+};
 
 use crate::{
     audio_source::native::NativeAudioSource,
@@ -344,6 +347,19 @@ impl PeerConnectionFactory {
     /// Returns true if Platform ADM is currently active (ref_count > 0).
     pub fn is_platform_adm_active(&self) -> bool {
         self.sys_handle.audio_device().is_platform_adm_active()
+    }
+
+    /// Report the level of every captured microphone buffer to `observer`
+    /// (replaces any earlier observer). See [`CaptureLevelObserver`].
+    pub fn set_capture_level_observer(&self, observer: Arc<dyn CaptureLevelObserver>) {
+        self.sys_handle
+            .audio_device()
+            .set_capture_level_observer(Box::new(CaptureLevelWrapper::new(observer)))
+    }
+
+    /// Stop reporting capture levels.
+    pub fn clear_capture_level_observer(&self) {
+        self.sys_handle.audio_device().clear_capture_level_observer()
     }
 }
 
