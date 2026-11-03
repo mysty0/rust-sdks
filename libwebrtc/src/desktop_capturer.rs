@@ -83,7 +83,48 @@ pub struct DesktopCapturer {
     handle: imp_dc::DesktopCapturer,
 }
 
+/// An explicit desktop source disappeared or could not be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceSelectionError {
+    /// The source the caller asked to capture; another source was not substituted.
+    pub source_id: u64,
+}
+
+impl std::fmt::Display for SourceSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "desktop source {} is no longer available", self.source_id)
+    }
+}
+
+impl std::error::Error for SourceSelectionError {}
+
+fn checked_select(id: Option<u64>, select: impl FnOnce(u64) -> bool) -> Result<(), SourceSelectionError> {
+    if let Some(source_id) = id {
+        if !select(source_id) {
+            return Err(SourceSelectionError { source_id });
+        }
+    }
+    Ok(())
+}
+
 impl DesktopCapturer {
+    /// Starts capture only after the requested source was selected successfully.
+    ///
+    /// Unlike [`Self::start_capture`], this reports a vanished or refused source and
+    /// never starts capturing a different source. `None` retains system-picker behavior.
+    pub fn try_start_capture<T>(
+        &mut self,
+        source: Option<CaptureSource>,
+        callback: T,
+    ) -> Result<(), SourceSelectionError>
+    where
+        T: FnMut(Result<DesktopFrame, CaptureError>) + Send + 'static,
+    {
+        checked_select(source.as_ref().map(CaptureSource::id), |id| self.handle.select_source(id))?;
+        self.start_capture(None, callback);
+        Ok(())
+    }
+
     /// Creates a new `DesktopCapturer` with the specified callback and options.
     ///
     /// # Arguments
@@ -226,5 +267,25 @@ fn capture_result_from_sys(
             imp_dc::CaptureError::Temporary => CaptureError::Temporary,
             imp_dc::CaptureError::Permanent => CaptureError::Permanent,
         }),
+    }
+}
+
+#[cfg(test)]
+mod source_selection_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_explicit_source_is_an_error() {
+        assert_eq!(checked_select(Some(42), |_| false), Err(SourceSelectionError { source_id: 42 }));
+    }
+
+    #[test]
+    fn a_system_picker_does_not_select_a_source() {
+        assert_eq!(checked_select(None, |_| panic!("system picker has no explicit source")), Ok(()));
+    }
+
+    #[test]
+    fn selection_uses_the_exact_requested_id() {
+        assert_eq!(checked_select(Some(9), |id| id == 9), Ok(()));
     }
 }
