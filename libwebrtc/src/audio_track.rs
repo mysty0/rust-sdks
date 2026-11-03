@@ -26,6 +26,18 @@ pub struct RtcAudioTrack {
 
 impl RtcAudioTrack {
     media_stream_track!();
+
+    /// Sets the playout gain of a remote track, in `0.0..=10.0` (`1.0` is unchanged, values
+    /// outside the range are clamped). Applies to the track's own receive stream before the
+    /// audio device mixes it with the others. A no-op on a local track.
+    pub fn set_volume(&self, volume: f64) {
+        self.handle.set_volume(volume.clamp(0.0, 10.0));
+    }
+
+    /// The gain last set with [`set_volume`](Self::set_volume) (`1.0` by default).
+    pub fn volume(&self) -> f64 {
+        self.handle.volume()
+    }
 }
 
 impl Debug for RtcAudioTrack {
