@@ -57,6 +57,7 @@ pub mod ffi {
         type IceConnectionState = crate::peer_connection::ffi::IceConnectionState;
         type IceGatheringState = crate::peer_connection::ffi::IceGatheringState;
         type AudioTrackSource = crate::audio_track::ffi::AudioTrackSource;
+        type AudioSourceOptions = crate::audio_track::ffi::AudioSourceOptions;
         type VideoTrackSource = crate::video_track::ffi::VideoTrackSource;
         type RtpCapabilities = crate::rtp_parameters::ffi::RtpCapabilities;
         type AudioTrack = crate::audio_track::ffi::AudioTrack;
@@ -119,6 +120,13 @@ pub mod ffi {
         fn create_device_audio_track(
             self: &PeerConnectionFactory,
             label: String,
+        ) -> SharedPtr<AudioTrack>;
+
+        /// Creates a microphone track with explicit WebRTC software processing options.
+        fn create_device_audio_track_with_options(
+            self: &PeerConnectionFactory,
+            label: String,
+            options: AudioSourceOptions,
         ) -> SharedPtr<AudioTrack>;
 
         fn rtp_sender_capabilities(
@@ -318,5 +326,41 @@ impl PeerConnectionObserverWrapper {
 
     fn on_interesting_usage(&self, usage_pattern: i32) {
         self.observer.on_interesting_usage(usage_pattern);
+    }
+}
+
+#[cfg(test)]
+mod audio_options_tests {
+    use super::ffi::create_peer_connection_factory;
+    use crate::audio_track::ffi::AudioSourceOptions;
+
+    #[test]
+    fn device_audio_track_uses_requested_software_processing_without_opening_microphone() {
+        for _ in 0..3 {
+            let factory = create_peer_connection_factory();
+            let audio = factory.audio_device();
+            let legacy = factory.create_device_audio_track("legacy".to_string());
+            let defaults = legacy.source_audio_options();
+            assert!(defaults.echo_cancellation);
+            assert!(defaults.noise_suppression);
+            assert!(defaults.auto_gain_control);
+
+            for (echo_cancellation, noise_suppression, auto_gain_control) in
+                [(true, false, true), (false, true, false), (false, false, false)]
+            {
+                let track = factory.create_device_audio_track_with_options(
+                    "configured".to_string(),
+                    AudioSourceOptions { echo_cancellation, noise_suppression, auto_gain_control },
+                );
+                // Read the options back from WebRTC's actual AudioSourceInterface.
+                let applied = track.source_audio_options();
+                assert_eq!(applied.echo_cancellation, echo_cancellation);
+                assert_eq!(applied.noise_suppression, noise_suppression);
+                assert_eq!(applied.auto_gain_control, auto_gain_control);
+                assert!(!audio.adm_recording_enabled());
+                assert_eq!(audio.platform_adm_ref_count(), 0);
+                assert!(!audio.recording_is_initialized());
+            }
+        }
     }
 }

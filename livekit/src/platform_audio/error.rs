@@ -39,6 +39,14 @@ pub enum AudioError {
 
     /// An audio operation failed.
     OperationFailed(String),
+
+    /// A failed device switch could not restore the previous endpoint or stream.
+    DeviceSwitchRollbackFailed {
+        /// The original failed operation.
+        operation: String,
+        /// The failed restoration operation.
+        rollback: String,
+    },
 }
 
 impl fmt::Display for AudioError {
@@ -50,11 +58,31 @@ impl fmt::Display for AudioError {
             AudioError::InvalidDeviceIndex => write!(f, "Invalid device index"),
             AudioError::DeviceNotFound => write!(f, "Device not found"),
             AudioError::OperationFailed(msg) => write!(f, "Audio operation failed: {}", msg),
+            AudioError::DeviceSwitchRollbackFailed { operation, rollback } => {
+                write!(f, "Audio device switch {operation} failed; rollback {rollback} failed")
+            }
         }
     }
 }
 
 impl std::error::Error for AudioError {}
+
+impl From<libwebrtc::peer_connection_factory::AudioDeviceSwitchError> for AudioError {
+    fn from(error: libwebrtc::peer_connection_factory::AudioDeviceSwitchError) -> Self {
+        use libwebrtc::peer_connection_factory::AudioDeviceSwitchOperation;
+        if let Some(rollback) = error.rollback_operation {
+            return Self::DeviceSwitchRollbackFailed {
+                operation: error.operation.to_string(),
+                rollback: rollback.to_string(),
+            };
+        }
+        if error.operation == AudioDeviceSwitchOperation::Select {
+            Self::DeviceNotFound
+        } else {
+            Self::OperationFailed(error.to_string())
+        }
+    }
+}
 
 /// Result type for audio operations.
 pub type AudioResult<T> = Result<T, AudioError>;
@@ -62,6 +90,31 @@ pub type AudioResult<T> = Result<T, AudioError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_error_preserves_rollback_failure_and_original_operation() {
+        use libwebrtc::peer_connection_factory::{
+            AudioDeviceSwitchError, AudioDeviceSwitchOperation as Operation,
+        };
+        let error = AudioError::from(AudioDeviceSwitchError {
+            operation: Operation::Select,
+            rollback_operation: Some(Operation::Start),
+        });
+        assert_eq!(
+            error,
+            AudioError::DeviceSwitchRollbackFailed {
+                operation: "select".to_owned(),
+                rollback: "start".to_owned(),
+            }
+        );
+        assert!(error.to_string().contains("switch select failed; rollback start failed"));
+
+        let restored = AudioError::from(AudioDeviceSwitchError {
+            operation: Operation::Select,
+            rollback_operation: None,
+        });
+        assert_eq!(restored, AudioError::DeviceNotFound);
+    }
 
     #[test]
     fn audio_error_display() {

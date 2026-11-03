@@ -16,6 +16,8 @@
 
 #include "livekit/adm_proxy.h"
 
+#include "livekit/audio_device_switch.h"
+
 #include "api/audio/audio_device.h"
 #include "api/audio/create_audio_device_module.h"
 #include "api/make_ref_counted.h"
@@ -142,19 +144,17 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
 
   // Re-apply any device selection made before the ADM existed
   if (selected_playout_device_.has_value()) {
-    if (auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
-      platform_adm_->SetPlayoutDevice(*index);
-    } else {
-      platform_adm_->SetPlayoutDevice(
-          std::get<WindowsDeviceType>(*selected_playout_device_));
+    if (ApplyDeviceSelection(false, *selected_playout_device_) == 0) {
+      if (const auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
+        selected_playout_device_ = SelectionForIndex(false, *index);
+      }
     }
   }
   if (selected_recording_device_.has_value()) {
-    if (auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
-      platform_adm_->SetRecordingDevice(*index);
-    } else {
-      platform_adm_->SetRecordingDevice(
-          std::get<WindowsDeviceType>(*selected_recording_device_));
+    if (ApplyDeviceSelection(true, *selected_recording_device_) == 0) {
+      if (const auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
+        selected_recording_device_ = SelectionForIndex(true, *index);
+      }
     }
   }
 
@@ -173,6 +173,15 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
   }
 
   return true;
+}
+
+bool AdmProxy::PrepareAudioDeviceEnumeration() {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    // Unlike AcquirePlatformAdm, enumeration must never switch active audio
+    // modes, even when recording/playout were enabled by an earlier user.
+    return EnsurePlatformAdmCreated();
+  });
 }
 
 bool AdmProxy::AcquirePlatformAdm() {
@@ -410,13 +419,100 @@ int32_t AdmProxy::RecordingDeviceName(uint16_t index,
   });
 }
 
+AdmProxy::DeviceSelection AdmProxy::SelectionForIndex(bool recording,
+                                                     uint16_t index) const {
+  if (platform_adm_) {
+    char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+    char guid[webrtc::kAdmMaxGuidSize] = {0};
+    const auto result = recording
+        ? platform_adm_->RecordingDeviceName(index, name, guid)
+        : platform_adm_->PlayoutDeviceName(index, name, guid);
+    if (result == 0 && guid[0] != '\0') return std::string(guid);
+  }
+  return index;
+}
+
+int32_t AdmProxy::ApplyDeviceSelection(bool recording,
+                                     const DeviceSelection& selection) {
+  if (!platform_adm_) return 0;
+  if (const auto* index = std::get_if<uint16_t>(&selection)) {
+    return recording ? platform_adm_->SetRecordingDevice(*index)
+                     : platform_adm_->SetPlayoutDevice(*index);
+  }
+  if (const auto* role = std::get_if<WindowsDeviceType>(&selection)) {
+    return recording ? platform_adm_->SetRecordingDevice(*role)
+                     : platform_adm_->SetPlayoutDevice(*role);
+  }
+  const auto& target_guid = std::get<std::string>(selection);
+  const auto count = recording ? platform_adm_->RecordingDevices()
+                               : platform_adm_->PlayoutDevices();
+  for (int16_t i = 0; i < count; ++i) {
+    char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+    char guid[webrtc::kAdmMaxGuidSize] = {0};
+    const auto result = recording
+        ? platform_adm_->RecordingDeviceName(i, name, guid)
+        : platform_adm_->PlayoutDeviceName(i, name, guid);
+    if (result == 0 && target_guid == guid) {
+      return recording ? platform_adm_->SetRecordingDevice(i)
+                       : platform_adm_->SetPlayoutDevice(i);
+    }
+  }
+  return -1;
+}
+
+uint32_t AdmProxy::SwitchAudioDevice(
+    bool recording, const std::function<bool()>& select_device) {
+  return RunOnWorker([&] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (!platform_adm_) {
+      return DeviceSwitchResult{DeviceSwitchStep::kSelect}.code();
+    }
+    auto& selection = recording ? selected_recording_device_
+                                : selected_playout_device_;
+    // The Windows ADM starts with the communications role before the first
+    // explicit selection. Preserve that role rather than replacing it with zero.
+#if defined(WEBRTC_WIN)
+    const auto previous = selection.value_or(
+        DeviceSelection(webrtc::AudioDeviceModule::kDefaultCommunicationDevice));
+#else
+    const auto previous = selection.value_or(DeviceSelection(uint16_t{0}));
+#endif
+    const bool initialized = recording ? platform_adm_->RecordingIsInitialized()
+                                       : platform_adm_->PlayoutIsInitialized();
+    const bool running = recording ? platform_adm_->Recording()
+                                   : platform_adm_->Playing();
+    // Call the underlying ADM directly: proxy StopPlayout deliberately ignores
+    // stop errors, and proxy flags express WebRTC's requested running state.
+    const auto result = SwitchAudioDeviceTransaction(
+        initialized, running,
+        [&] {
+          return (recording ? platform_adm_->StopRecording()
+                            : platform_adm_->StopPlayout()) == 0;
+        },
+        [&](bool rollback) {
+          if (!rollback) return select_device();
+          if (ApplyDeviceSelection(recording, previous) != 0) return false;
+          selection = previous;
+          return true;
+        },
+        [&] {
+          return (recording ? platform_adm_->InitRecording()
+                            : platform_adm_->InitPlayout()) == 0;
+        },
+        [&] {
+          return (recording ? platform_adm_->StartRecording()
+                            : platform_adm_->StartPlayout()) == 0;
+        });
+    return result.code();
+  });
+}
+
 int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
   return RunOnWorker([this, index] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_playout_device_ = DeviceSelection(index);
-    if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(index);
-    }
+    const auto selection = SelectionForIndex(false, index);
+    if (platform_adm_ && platform_adm_->SetPlayoutDevice(index) != 0) return -1;
+    selected_playout_device_ = selection;
     return 0;
   });
 }
@@ -424,10 +520,8 @@ int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
 int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    if (platform_adm_ && platform_adm_->SetPlayoutDevice(device) != 0) return -1;
     selected_playout_device_ = DeviceSelection(device);
-    if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(device);
-    }
     return 0;
   });
 }
@@ -435,10 +529,9 @@ int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
 int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
   return RunOnWorker([this, index] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    selected_recording_device_ = DeviceSelection(index);
-    if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(index);
-    }
+    const auto selection = SelectionForIndex(true, index);
+    if (platform_adm_ && platform_adm_->SetRecordingDevice(index) != 0) return -1;
+    selected_recording_device_ = selection;
     return 0;
   });
 }
@@ -446,10 +539,8 @@ int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
 int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    if (platform_adm_ && platform_adm_->SetRecordingDevice(device) != 0) return -1;
     selected_recording_device_ = DeviceSelection(device);
-    if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(device);
-    }
     return 0;
   });
 }

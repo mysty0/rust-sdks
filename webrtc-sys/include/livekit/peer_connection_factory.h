@@ -31,6 +31,7 @@ namespace livekit_ffi {
 class PeerConnectionFactory;
 class AudioDeviceController;
 class PeerConnectionObserverWrapper;
+struct AudioSourceOptions;
 }  // namespace livekit_ffi
 #include "webrtc-sys/src/peer_connection_factory.rs.h"
 
@@ -68,6 +69,11 @@ class PeerConnectionFactory {
   // This creates a track that captures from the selected recording device
   std::shared_ptr<AudioTrack> create_device_audio_track(
       rust::String label) const;
+
+  /// Creates a microphone track with explicit software audio processing options.
+  std::shared_ptr<AudioTrack> create_device_audio_track_with_options(
+      rust::String label,
+      AudioSourceOptions options) const;
 
   RtpCapabilities rtp_sender_capabilities(MediaType type) const;
 

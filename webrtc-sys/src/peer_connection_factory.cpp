@@ -245,11 +245,20 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_audio_track(
 
 std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
     rust::String label) const {
-  // Create an audio source that uses the ADM for capture
+  return create_device_audio_track_with_options(std::move(label),
+                                              AudioSourceOptions{true, true, true});
+}
+
+std::shared_ptr<AudioTrack>
+PeerConnectionFactory::create_device_audio_track_with_options(
+    rust::String label,
+    AudioSourceOptions options) const {
+  // AudioSourceInterface options are consumed by WebRTC's voice engine when
+  // the track is sent, configuring the software APM (including desktop NS).
   webrtc::AudioOptions audio_options;
-  audio_options.echo_cancellation = true;
-  audio_options.auto_gain_control = true;
-  audio_options.noise_suppression = true;
+  audio_options.echo_cancellation = options.echo_cancellation;
+  audio_options.auto_gain_control = options.auto_gain_control;
+  audio_options.noise_suppression = options.noise_suppression;
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);

@@ -74,6 +74,23 @@ impl LocalAudioTrack {
         Self::new(name.to_string(), rtc_track, source)
     }
 
+    /// Creates a microphone track with explicit WebRTC software processing options.
+    ///
+    /// Keep a [`crate::PlatformAudio`] instance alive while publishing this track.
+    /// Unlike hardware processing configuration, these options also control the
+    /// desktop software audio processor. Recreate the track to change the options.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn create_device_audio_track_with_options(
+        name: &str,
+        options: AudioSourceOptions,
+    ) -> LocalAudioTrack {
+        let rtc_track = LkRuntime::instance().pc_factory().create_device_audio_track_with_options(
+            &libwebrtc::native::create_random_uuid(),
+            options,
+        );
+        Self::new(name.to_string(), rtc_track, RtcAudioSource::Device)
+    }
+
     pub fn sid(&self) -> TrackSid {
         self.inner.info.read().sid.clone()
     }

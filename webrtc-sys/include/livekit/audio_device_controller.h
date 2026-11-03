@@ -32,6 +32,7 @@ class AudioDeviceController {
                         webrtc::scoped_refptr<AdmProxy> adm_proxy);
 
   // Device enumeration
+  bool prepare_audio_device_enumeration() const;
   int16_t playout_devices() const;
   int16_t recording_devices() const;
   rust::String playout_device_name(uint16_t index) const;
@@ -42,8 +43,13 @@ class AudioDeviceController {
   // Device selection
   bool set_playout_device(uint16_t index) const;
   bool set_recording_device(uint16_t index) const;
+  bool set_default_playout_device() const;
+  bool set_default_recording_device() const;
   bool set_playout_device_by_guid(rust::String guid) const;
   bool set_recording_device_by_guid(rust::String guid) const;
+  /// Switches on the ADM worker; returns encoded primary and rollback status.
+  uint32_t switch_audio_device(bool recording, bool use_default,
+                               rust::String guid) const;
 
   // Recording control
   bool stop_recording() const;

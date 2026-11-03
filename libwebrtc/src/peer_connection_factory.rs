@@ -77,6 +77,60 @@ pub struct PeerConnectionFactory {
     pub(crate) handle: imp_pcf::PeerConnectionFactory,
 }
 
+/// An operation in an audio endpoint switch or its rollback.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AudioDeviceSwitchOperation {
+    /// Stop the previous or partially initialized stream.
+    Stop,
+    /// Select the requested or previous endpoint.
+    Select,
+    /// Initialize the selected endpoint.
+    Initialize,
+    /// Restart a previously running stream.
+    Start,
+    /// The native backend returned an unrecognized operation code.
+    Unknown,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for AudioDeviceSwitchOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stop => "stop",
+            Self::Select => "select",
+            Self::Initialize => "initialize",
+            Self::Start => "start",
+            Self::Unknown => "unknown operation",
+        })
+    }
+}
+
+/// A failed audio endpoint switch, including a failed restoration if applicable.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioDeviceSwitchError {
+    /// The operation that caused the switch to fail.
+    pub operation: AudioDeviceSwitchOperation,
+    /// The restoration operation that failed; `None` means restoration succeeded.
+    pub rollback_operation: Option<AudioDeviceSwitchOperation>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for AudioDeviceSwitchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "audio device switch {} failed", self.operation)?;
+        if let Some(rollback) = self.rollback_operation {
+            write!(f, "; rollback {rollback} failed")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for AudioDeviceSwitchError {}
+
 impl Debug for PeerConnectionFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.debug_struct("PeerConnectionFactory").finish()
@@ -98,6 +152,51 @@ impl PeerConnectionFactory {
         Self {
             handle: imp_pcf::PeerConnectionFactory::with_options(zero_playout_delay, enable_warp),
         }
+    }
+
+    /// Creates a microphone track with explicit WebRTC software processing options.
+    ///
+    /// Keep platform audio enabled while publishing this track. Each option is
+    /// passed to WebRTC's audio source, including desktop noise suppression.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn create_device_audio_track_with_options(
+        &self,
+        label: &str,
+        options: crate::audio_source::AudioSourceOptions,
+    ) -> crate::audio_track::RtcAudioTrack {
+        self.handle.create_device_audio_track_with_options(label, options)
+    }
+
+    /// Initializes device enumeration without enabling or starting platform audio I/O.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_audio_device_enumeration(&self) -> bool {
+        self.handle.prepare_audio_device_enumeration()
+    }
+
+    /// Selects the system default output endpoint without initializing playout.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_default_playout_device(&self) -> bool {
+        self.handle.set_default_playout_device()
+    }
+
+    /// Selects the system default input endpoint without initializing recording.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_default_recording_device(&self) -> bool {
+        self.handle.set_default_recording_device()
+    }
+
+    /// Switches input while preserving its initialization and running state.
+    /// `None` selects the system default. Failure restores the previous endpoint.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn switch_recording_device(&self, id: Option<&str>) -> Result<(), AudioDeviceSwitchError> {
+        self.handle.switch_audio_device(true, id)
+    }
+
+    /// Switches output while preserving its initialization and running state.
+    /// `None` selects the system default. Failure restores the previous endpoint.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn switch_playout_device(&self, id: Option<&str>) -> Result<(), AudioDeviceSwitchError> {
+        self.handle.switch_audio_device(false, id)
     }
 
     pub fn create_peer_connection(

@@ -46,6 +46,8 @@ pub mod ffi {
         fn remove_sink(self: &AudioTrack, sink: &SharedPtr<NativeAudioSink>);
         fn set_volume(self: &AudioTrack, volume: f64);
         fn volume(self: &AudioTrack) -> f64;
+        /// Returns the processing options stored by the native audio source.
+        fn source_audio_options(self: &AudioTrack) -> AudioSourceOptions;
         fn new_native_audio_sink(
             observer: Box<AudioSinkWrapper>,
             sample_rate: i32,

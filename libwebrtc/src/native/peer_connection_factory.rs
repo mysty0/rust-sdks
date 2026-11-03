@@ -20,11 +20,13 @@ use parking_lot::Mutex;
 use webrtc_sys::{peer_connection_factory as sys_pcf, rtc_error as sys_err, webrtc as sys_rtc};
 
 use crate::{
-    audio_source::native::NativeAudioSource,
+    audio_source::{native::NativeAudioSource, AudioSourceOptions},
     audio_track::RtcAudioTrack,
     imp::{audio_track as imp_at, peer_connection as imp_pc, video_track as imp_vt},
     peer_connection::PeerConnection,
-    peer_connection_factory::RtcConfiguration,
+    peer_connection_factory::{
+        AudioDeviceSwitchError, AudioDeviceSwitchOperation, RtcConfiguration,
+    },
     rtp_parameters::RtpCapabilities,
     video_source::native::NativeVideoSource,
     video_track::RtcVideoTrack,
@@ -131,6 +133,64 @@ impl PeerConnectionFactory {
                 sys_handle: self.sys_handle.create_device_audio_track(label.to_string()),
             },
         }
+    }
+
+    /// Creates a microphone track with explicit WebRTC software processing options.
+    pub fn create_device_audio_track_with_options(
+        &self,
+        label: &str,
+        options: AudioSourceOptions,
+    ) -> RtcAudioTrack {
+        RtcAudioTrack {
+            handle: imp_at::RtcAudioTrack {
+                sys_handle: self
+                    .sys_handle
+                    .create_device_audio_track_with_options(label.to_string(), options.into()),
+            },
+        }
+    }
+
+    /// Prepares device enumeration without enabling or starting platform audio I/O.
+    pub fn prepare_audio_device_enumeration(&self) -> bool {
+        self.sys_handle.audio_device().prepare_audio_device_enumeration()
+    }
+
+    /// Selects the system default output endpoint without initializing playout.
+    pub fn set_default_playout_device(&self) -> bool {
+        self.sys_handle.audio_device().set_default_playout_device()
+    }
+
+    /// Selects the system default input endpoint without initializing recording.
+    pub fn set_default_recording_device(&self) -> bool {
+        self.sys_handle.audio_device().set_default_recording_device()
+    }
+
+    /// Switches one direction in a single owner-thread transaction.
+    pub fn switch_audio_device(
+        &self,
+        recording: bool,
+        id: Option<&str>,
+    ) -> Result<(), AudioDeviceSwitchError> {
+        let result = self.sys_handle.audio_device().switch_audio_device(
+            recording,
+            id.is_none(),
+            id.unwrap_or_default().to_owned(),
+        );
+        if result == 0 {
+            return Ok(());
+        }
+        // Matches DeviceSwitchStep in livekit/audio_device_switch.h.
+        let operation = |code| match code {
+            1 => AudioDeviceSwitchOperation::Stop,
+            2 => AudioDeviceSwitchOperation::Select,
+            3 => AudioDeviceSwitchOperation::Initialize,
+            4 => AudioDeviceSwitchOperation::Start,
+            _ => AudioDeviceSwitchOperation::Unknown,
+        };
+        Err(AudioDeviceSwitchError {
+            operation: operation(result & 0xff),
+            rollback_operation: ((result >> 8) != 0).then(|| operation(result >> 8)),
+        })
     }
 
     pub fn get_rtp_sender_capabilities(&self, media_type: MediaType) -> RtpCapabilities {

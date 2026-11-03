@@ -26,6 +26,10 @@ AudioDeviceController::AudioDeviceController(
     webrtc::scoped_refptr<AdmProxy> adm_proxy)
     : rtc_runtime_(std::move(rtc_runtime)), adm_proxy_(std::move(adm_proxy)) {}
 
+bool AudioDeviceController::prepare_audio_device_enumeration() const {
+  return adm_proxy_->PrepareAudioDeviceEnumeration();
+}
+
 int16_t AudioDeviceController::playout_devices() const {
   return adm_proxy_->PlayoutDevices();
 }
@@ -78,6 +82,37 @@ bool AudioDeviceController::set_playout_device(uint16_t index) const {
 
 bool AudioDeviceController::set_recording_device(uint16_t index) const {
   return adm_proxy_->SetRecordingDevice(index) == 0;
+}
+
+bool AudioDeviceController::set_default_playout_device() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetPlayoutDevice(webrtc::AudioDeviceModule::kDefaultDevice) ==
+         0;
+#else
+  return adm_proxy_->SetPlayoutDevice(uint16_t{0}) == 0;
+#endif
+}
+
+bool AudioDeviceController::set_default_recording_device() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetRecordingDevice(webrtc::AudioDeviceModule::kDefaultDevice) ==
+         0;
+#else
+  return adm_proxy_->SetRecordingDevice(uint16_t{0}) == 0;
+#endif
+}
+
+uint32_t AudioDeviceController::switch_audio_device(bool recording,
+                                                   bool use_default,
+                                                   rust::String guid) const {
+  return adm_proxy_->SwitchAudioDevice(recording, [&] {
+    if (use_default) {
+      return recording ? set_default_recording_device()
+                       : set_default_playout_device();
+    }
+    return recording ? set_recording_device_by_guid(guid)
+                     : set_playout_device_by_guid(guid);
+  });
 }
 
 bool AudioDeviceController::set_playout_device_by_guid(rust::String guid) const {

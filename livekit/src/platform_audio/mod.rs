@@ -423,6 +423,25 @@ pub struct PlatformAudio {
 }
 
 impl PlatformAudio {
+    /// Lists microphones and speakers without enabling or starting platform audio I/O.
+    ///
+    /// Existing calls keep their recording, playout, processing, and device selection
+    /// state. Returns [`AudioError::PlatformInitFailed`] if enumeration cannot initialize.
+    pub fn available_devices() -> AudioResult<(Vec<RecordingDeviceInfo>, Vec<PlayoutDeviceInfo>)> {
+        let runtime = LkRuntime::instance();
+        if !runtime.pc_factory().prepare_audio_device_enumeration() {
+            return Err(AudioError::PlatformInitFailed);
+        }
+
+        let recording = (0..runtime.recording_devices().max(0) as usize)
+            .filter_map(|index| Self::recording_device_info_for_runtime(&runtime, index))
+            .collect();
+        let playout = (0..runtime.playout_devices().max(0) as usize)
+            .filter_map(|index| Self::playout_device_info_for_runtime(&runtime, index))
+            .collect();
+        Ok((recording, playout))
+    }
+
     /// Creates a new `PlatformAudio` instance.
     ///
     /// Platform ADM is always available and initialized at startup.
@@ -609,49 +628,55 @@ impl PlatformAudio {
     }
 
     fn recording_device_count(&self) -> usize {
-        self.handle.runtime.recording_devices() as usize
+        self.handle.runtime.recording_devices().max(0) as usize
     }
 
     fn playout_device_count(&self) -> usize {
-        self.handle.runtime.playout_devices() as usize
+        self.handle.runtime.playout_devices().max(0) as usize
     }
 
     fn recording_device_info(&self, index: usize) -> Option<RecordingDeviceInfo> {
-        if index >= self.recording_device_count() {
+        Self::recording_device_info_for_runtime(&self.handle.runtime, index)
+    }
+
+    fn recording_device_info_for_runtime(
+        runtime: &LkRuntime,
+        index: usize,
+    ) -> Option<RecordingDeviceInfo> {
+        if index >= runtime.recording_devices().max(0) as usize {
             return None;
         }
 
         let index_u16 = index as u16;
-        let guid = self.handle.runtime.recording_device_guid(index_u16);
+        let guid = runtime.recording_device_guid(index_u16);
         let id = if guid.is_empty() {
             RecordingDeviceId::from_index(index)
         } else {
             RecordingDeviceId::from_unchecked_guid(&guid)
         };
-        Some(RecordingDeviceInfo {
-            id,
-            name: self.handle.runtime.recording_device_name(index_u16),
-            index,
-        })
+        Some(RecordingDeviceInfo { id, name: runtime.recording_device_name(index_u16), index })
     }
 
     fn playout_device_info(&self, index: usize) -> Option<PlayoutDeviceInfo> {
-        if index >= self.playout_device_count() {
+        Self::playout_device_info_for_runtime(&self.handle.runtime, index)
+    }
+
+    fn playout_device_info_for_runtime(
+        runtime: &LkRuntime,
+        index: usize,
+    ) -> Option<PlayoutDeviceInfo> {
+        if index >= runtime.playout_devices().max(0) as usize {
             return None;
         }
 
         let index_u16 = index as u16;
-        let guid = self.handle.runtime.playout_device_guid(index_u16);
+        let guid = runtime.playout_device_guid(index_u16);
         let id = if guid.is_empty() {
             PlayoutDeviceId::from_index(index)
         } else {
             PlayoutDeviceId::from_unchecked_guid(&guid)
         };
-        Some(PlayoutDeviceInfo {
-            id,
-            name: self.handle.runtime.playout_device_name(index_u16),
-            index,
-        })
+        Some(PlayoutDeviceInfo { id, name: runtime.playout_device_name(index_u16), index })
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -860,6 +885,8 @@ impl PlatformAudio {
     ///
     /// Unlike [`set_recording_device`], this method handles the stop/change/restart
     /// sequence required when recording is already active.
+    /// Inactive recording stays inactive. A failed switch restores the previous
+    /// endpoint and stream state, or returns [`AudioError::DeviceSwitchRollbackFailed`].
     ///
     /// # Arguments
     ///
@@ -882,42 +909,20 @@ impl PlatformAudio {
     pub fn switch_recording_device(&self, id: &RecordingDeviceId) -> AudioResult<()> {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Self::ensure_device_exists(self.recording_devices(), |device| &device.id == id)?;
+        self.handle
+            .runtime
+            .pc_factory()
+            .switch_recording_device(Some(id.as_str()))
+            .map_err(Into::into)
+    }
 
-        let runtime = &self.handle.runtime;
-        let was_initialized = runtime.recording_is_initialized();
-
-        if was_initialized {
-            if !runtime.stop_recording() {
-                return Err(AudioError::OperationFailed("stop_recording failed".to_string()));
-            }
-        }
-
-        let guid = id.as_str();
-        let success = if let Some(idx_str) = guid.strip_prefix("index:") {
-            if let Ok(idx) = idx_str.parse::<u16>() {
-                runtime.set_recording_device(idx)
-            } else {
-                runtime.set_recording_device_by_guid(guid)
-            }
-        } else {
-            runtime.set_recording_device_by_guid(guid)
-        };
-
-        if !success {
-            return Err(AudioError::DeviceNotFound);
-        }
-
-        if was_initialized {
-            if !runtime.init_recording() {
-                return Err(AudioError::OperationFailed("init_recording failed".to_string()));
-            }
-
-            if !runtime.start_recording() {
-                return Err(AudioError::OperationFailed("start_recording failed".to_string()));
-            }
-        }
-
-        Ok(())
+    /// Switches recording to the system default input, restarting active recording.
+    ///
+    /// On Windows this selects the default endpoint rather than physical device zero.
+    /// Failure restores the previous endpoint and stream state, or returns
+    /// [`AudioError::DeviceSwitchRollbackFailed`]. Inactive recording stays inactive.
+    pub fn switch_default_recording_device(&self) -> AudioResult<()> {
+        self.handle.runtime.pc_factory().switch_recording_device(None).map_err(Into::into)
     }
 
     /// Switches the recording device by index while audio is active (hot-swap).
@@ -954,6 +959,8 @@ impl PlatformAudio {
     ///
     /// Unlike [`set_playout_device`], this method handles the stop/change/restart
     /// sequence required when playout is already active.
+    /// Inactive playout stays inactive. A failed switch restores the previous
+    /// endpoint and stream state, or returns [`AudioError::DeviceSwitchRollbackFailed`].
     ///
     /// # Arguments
     ///
@@ -974,41 +981,22 @@ impl PlatformAudio {
     ///
     /// [`set_playout_device`]: Self::set_playout_device
     pub fn switch_playout_device(&self, id: &PlayoutDeviceId) -> AudioResult<()> {
-        let runtime = &self.handle.runtime;
-        let was_initialized = runtime.playout_is_initialized();
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Self::ensure_device_exists(self.playout_devices(), |device| &device.id == id)?;
+        self.handle
+            .runtime
+            .pc_factory()
+            .switch_playout_device(Some(id.as_str()))
+            .map_err(Into::into)
+    }
 
-        if was_initialized {
-            if !runtime.stop_playout() {
-                return Err(AudioError::OperationFailed("stop_playout failed".to_string()));
-            }
-        }
-
-        let guid = id.as_str();
-        let success = if let Some(idx_str) = guid.strip_prefix("index:") {
-            if let Ok(idx) = idx_str.parse::<u16>() {
-                runtime.set_playout_device(idx)
-            } else {
-                runtime.set_playout_device_by_guid(guid)
-            }
-        } else {
-            runtime.set_playout_device_by_guid(guid)
-        };
-
-        if !success {
-            return Err(AudioError::DeviceNotFound);
-        }
-
-        if was_initialized {
-            if !runtime.init_playout() {
-                return Err(AudioError::OperationFailed("init_playout failed".to_string()));
-            }
-
-            if !runtime.start_playout() {
-                return Err(AudioError::OperationFailed("start_playout failed".to_string()));
-            }
-        }
-
-        Ok(())
+    /// Switches playout to the system default output, restarting active playout.
+    ///
+    /// On Windows this selects the default endpoint rather than physical device zero.
+    /// Failure restores the previous endpoint and stream state, or returns
+    /// [`AudioError::DeviceSwitchRollbackFailed`]. Inactive playout stays inactive.
+    pub fn switch_default_playout_device(&self) -> AudioResult<()> {
+        self.handle.runtime.pc_factory().switch_playout_device(None).map_err(Into::into)
     }
 
     /// Switches the playout device by index while audio is active (hot-swap).
@@ -1422,6 +1410,27 @@ pub fn reset_platform_audio() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn available_devices_does_not_acquire_platform_audio_or_retain_runtime() {
+        for _ in 0..3 {
+            let runtime = LkRuntime::instance();
+            let weak = Arc::downgrade(&runtime);
+            let recording_enabled = runtime.adm_recording_enabled();
+            let playout_enabled = runtime.adm_playout_enabled();
+            let ref_count = runtime.platform_adm_ref_count();
+
+            // Both success and an unavailable audio backend must stay passive.
+            let _ = PlatformAudio::available_devices();
+
+            assert_eq!(runtime.adm_recording_enabled(), recording_enabled);
+            assert_eq!(runtime.adm_playout_enabled(), playout_enabled);
+            assert_eq!(runtime.platform_adm_ref_count(), ref_count);
+            assert!(!runtime.recording_is_initialized());
+            drop(runtime);
+            assert!(weak.upgrade().is_none(), "enumeration retained the runtime");
+        }
+    }
 
     #[test]
     fn rtc_audio_source_device_variant() {

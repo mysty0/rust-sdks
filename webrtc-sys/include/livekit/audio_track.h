@@ -63,6 +63,9 @@ class AudioTrack : public MediaStreamTrack {
   void set_volume(double volume) const;
   double volume() const;
 
+  /// Returns the processing options from this track's native audio source.
+  AudioSourceOptions source_audio_options() const;
+
  private:
   webrtc::AudioTrackInterface* track() const {
     return static_cast<webrtc::AudioTrackInterface*>(track_.get());

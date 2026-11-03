@@ -66,6 +66,10 @@ AudioTrack::~AudioTrack() {
   }
 }
 
+AudioSourceOptions AudioTrack::source_audio_options() const {
+  return to_rust_audio_options(track()->GetSource()->options());
+}
+
 void AudioTrack::add_sink(const std::shared_ptr<NativeAudioSink>& sink) const {
   webrtc::MutexLock lock(&mutex_);
   track()->AddSink(sink.get());

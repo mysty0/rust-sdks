@@ -27,6 +27,9 @@ pub mod ffi {
 
         fn audio_device(self: &PeerConnectionFactory) -> SharedPtr<AudioDeviceController>;
 
+        /// Prepares enumeration without enabling or starting microphone/speaker I/O.
+        fn prepare_audio_device_enumeration(self: &AudioDeviceController) -> bool;
+
         fn playout_devices(self: &AudioDeviceController) -> i16;
         fn recording_devices(self: &AudioDeviceController) -> i16;
         fn playout_device_name(self: &AudioDeviceController, index: u16) -> String;
@@ -36,8 +39,19 @@ pub mod ffi {
 
         fn set_playout_device(self: &AudioDeviceController, index: u16) -> bool;
         fn set_recording_device(self: &AudioDeviceController, index: u16) -> bool;
+        /// Selects the system default output endpoint.
+        fn set_default_playout_device(self: &AudioDeviceController) -> bool;
+        /// Selects the system default input endpoint.
+        fn set_default_recording_device(self: &AudioDeviceController) -> bool;
         fn set_playout_device_by_guid(self: &AudioDeviceController, guid: String) -> bool;
         fn set_recording_device_by_guid(self: &AudioDeviceController, guid: String) -> bool;
+        /// Switches atomically, including restoration after any failed operation.
+        fn switch_audio_device(
+            self: &AudioDeviceController,
+            recording: bool,
+            use_default: bool,
+            guid: String,
+        ) -> u32;
 
         fn stop_recording(self: &AudioDeviceController) -> bool;
         fn init_recording(self: &AudioDeviceController) -> bool;
@@ -77,6 +91,42 @@ mod tests {
     use std::sync::Mutex;
 
     static TEST_MUTEX: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn enumeration_preserves_audio_enable_policy_without_activating_platform_io() {
+        let _guard = TEST_MUTEX.lock().expect("test mutex poisoned");
+        for recording_enabled in [false, true] {
+            for playout_enabled in [false, true] {
+                for _ in 0..3 {
+                    let factory = create_peer_connection_factory();
+                    let audio = factory.audio_device();
+                    audio.set_adm_recording_enabled(recording_enabled);
+                    audio.set_adm_playout_enabled(playout_enabled);
+                    let playout_initialized = audio.playout_is_initialized();
+
+                    // Enumeration may fail on a host without an audio backend. Neither
+                    // success nor partial initialization may activate platform I/O.
+                    if audio.prepare_audio_device_enumeration() {
+                        for index in 0..audio.recording_devices().max(0) as u16 {
+                            let _ = audio.recording_device_name(index);
+                            let _ = audio.recording_device_guid(index);
+                        }
+                        for index in 0..audio.playout_devices().max(0) as u16 {
+                            let _ = audio.playout_device_name(index);
+                            let _ = audio.playout_device_guid(index);
+                        }
+                    }
+
+                    assert_eq!(audio.adm_recording_enabled(), recording_enabled);
+                    assert_eq!(audio.adm_playout_enabled(), playout_enabled);
+                    assert_eq!(audio.platform_adm_ref_count(), 0);
+                    assert!(!audio.is_platform_adm_active());
+                    assert!(!audio.recording_is_initialized());
+                    assert_eq!(audio.playout_is_initialized(), playout_initialized);
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_audio_device_controller_bridge() {

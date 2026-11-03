@@ -203,3 +203,29 @@ impl From<AudioSourceOptions> for sys_at::ffi::AudioSourceOptions {
         }
     }
 }
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    #[test]
+    fn source_options_preserve_disabled_noise_suppression_at_native_boundary() {
+        let native: sys_at::ffi::AudioSourceOptions = AudioSourceOptions {
+            echo_cancellation: true,
+            noise_suppression: false,
+            auto_gain_control: true,
+        }
+        .into();
+        assert!(native.echo_cancellation);
+        assert!(!native.noise_suppression);
+        assert!(native.auto_gain_control);
+    }
+
+    #[test]
+    fn native_source_default_remains_unprocessed() {
+        let native: sys_at::ffi::AudioSourceOptions = AudioSourceOptions::default().into();
+        assert!(!native.echo_cancellation);
+        assert!(!native.noise_suppression);
+        assert!(!native.auto_gain_control);
+    }
+}

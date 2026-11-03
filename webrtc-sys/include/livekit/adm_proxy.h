@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -106,6 +108,9 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   /// @return true if Platform ADM is ready for use, false if initialization failed.
   bool AcquirePlatformAdm();
 
+  /// Initializes device enumeration without acquiring or starting platform I/O.
+  bool PrepareAudioDeviceEnumeration();
+
   /// Releases a reference to the Platform ADM.
   ///
   /// When the reference count reaches zero, the proxy returns to synthetic
@@ -141,6 +146,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   /// @note Only effective when Platform ADM is active.
   void set_playout_enabled(bool enabled);
   bool playout_enabled() const;
+
+  /// Switches an endpoint atomically on the worker, restoring state on failure.
+  /// The callback is synchronous and is never retained by the proxy.
+  uint32_t SwitchAudioDevice(bool recording,
+                            const std::function<bool()>& select_device);
 
   // ===========================================================================
   // AudioDeviceModule Interface
@@ -278,6 +288,15 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // checker there. Returns true if the ADM is available after the call.
   bool EnsurePlatformAdmCreated() RTC_RUN_ON(worker_thread_);
 
+  // Keep a stable GUID when the backend supplies one, so rollback cannot select
+  // a different endpoint after a device list reorder.
+  using DeviceSelection =
+      std::variant<uint16_t, WindowsDeviceType, std::string>;
+  DeviceSelection SelectionForIndex(bool recording, uint16_t index) const
+      RTC_RUN_ON(worker_thread_);
+  int32_t ApplyDeviceSelection(bool recording, const DeviceSelection& selection)
+      RTC_RUN_ON(worker_thread_);
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 
@@ -311,10 +330,8 @@ class AdmProxy : public webrtc::AudioDeviceModule {
 
   // Device selection made before the Platform ADM exists (it is created
   // lazily on first acquire), re-applied once it is created. Holds either a
-  // numeric index or a Windows default device type, matching the two
-  // SetPlayoutDevice/SetRecordingDevice overloads, so an explicit index 0
-  // and a Windows default device type both survive the replay.
-  using DeviceSelection = std::variant<uint16_t, WindowsDeviceType>;
+  // stable GUID, numeric index (when no GUID is available), or Windows default
+  // device type. Explicit device zero and a default role remain distinct.
   std::optional<DeviceSelection> selected_playout_device_
       RTC_GUARDED_BY(worker_thread_);
   std::optional<DeviceSelection> selected_recording_device_
