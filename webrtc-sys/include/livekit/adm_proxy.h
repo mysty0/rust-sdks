@@ -33,17 +33,23 @@
 #include "livekit/synthetic_audio_device.h"
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/audio_device/include/audio_device_defines.h"
+#include "modules/audio_processing/vad/voice_activity_detector.h"
 #include "rtc_base/synchronization/mutex.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/thread_annotations.h"
 
 namespace livekit_ffi {
 
-/// Level of one captured buffer, in dBFS (0 = full scale, -100 = silence).
-using CaptureLevelCallback = std::function<void(float rms_dbfs, float peak_dbfs)>;
+/// Level of one captured buffer, in dBFS (0 = full scale, -100 = silence), and
+/// WebRTC's estimate that it contains speech (0..1; negative if not computed).
+using CaptureLevelCallback =
+    std::function<void(float rms_dbfs, float peak_dbfs, float speech_probability)>;
 
 /// A pass-through `AudioTransport` that sits between the platform ADM and
-/// WebRTC's audio pipeline and reports the level of every captured buffer.
+/// WebRTC's audio pipeline and reports the level of every captured buffer,
+/// plus the speech probability from WebRTC's own voice activity detector
+/// (`webrtc::VoiceActivityDetector`: the standalone GMM VAD combined with the
+/// pitch-based VAD, the same one Discord's engine links).
 ///
 /// It sees the microphone signal as the device delivers it: before WebRTC's
 /// audio processing (AEC, noise suppression, AGC) and before the track's
@@ -80,7 +86,7 @@ class CaptureLevelTap : public webrtc::AudioTransport {
                                   uint32_t currentMicLevel,
                                   bool keyPressed,
                                   uint32_t& newMicLevel) override {
-    Observe(audioSamples, nSamples, nBytesPerSample, nChannels);
+    Observe(audioSamples, nSamples, nBytesPerSample, nChannels, samplesPerSec);
     auto* inner = inner_.load(std::memory_order_acquire);
     if (!inner) {
       newMicLevel = currentMicLevel;
@@ -103,7 +109,7 @@ class CaptureLevelTap : public webrtc::AudioTransport {
       bool keyPressed,
       uint32_t& newMicLevel,
       std::optional<int64_t> estimatedCaptureTimeNS) override {
-    Observe(audioSamples, nSamples, nBytesPerSample, nChannels);
+    Observe(audioSamples, nSamples, nBytesPerSample, nChannels, samplesPerSec);
     auto* inner = inner_.load(std::memory_order_acquire);
     if (!inner) {
       newMicLevel = currentMicLevel;
@@ -163,7 +169,8 @@ class CaptureLevelTap : public webrtc::AudioTransport {
   void Observe(const void* samples,
                size_t n_samples,
                size_t bytes_per_sample,
-               size_t channels) {
+               size_t channels,
+               uint32_t samples_per_sec) {
     if (!has_callback_.load(std::memory_order_acquire) || !samples ||
         channels == 0 || n_samples == 0 ||
         bytes_per_sample != sizeof(int16_t) * channels) {
@@ -187,13 +194,47 @@ class CaptureLevelTap : public webrtc::AudioTransport {
       peak = std::max(peak, v);
     }
     const double rms = std::sqrt(sum_squares / static_cast<double>(count));
-    (*callback)(ToDbfs(rms / 32768.0), ToDbfs(peak / 32768.0));
+    (*callback)(ToDbfs(rms / 32768.0), ToDbfs(peak / 32768.0),
+                SpeechProbability(pcm, n_samples, channels, samples_per_sec));
+  }
+
+  // WebRTC's VAD on a 10 ms buffer (mono: the first channel). Only the
+  // capture thread calls this, one buffer at a time, so the detector's state
+  // needs no lock. -1 when the buffer is not a whole 10 ms or the VAD has not
+  // produced its first answer yet.
+  float SpeechProbability(const int16_t* pcm,
+                          size_t n_samples,
+                          size_t channels,
+                          uint32_t samples_per_sec) {
+    if (samples_per_sec == 0 || n_samples != samples_per_sec / 100) {
+      return -1.0f;
+    }
+    const int16_t* mono = pcm;
+    if (channels > 1) {
+      mono_.resize(n_samples);
+      for (size_t i = 0; i < n_samples; ++i) {
+        mono_[i] = pcm[i * channels];
+      }
+      mono = mono_.data();
+    }
+    vad_.ProcessChunk(mono, n_samples, static_cast<int>(samples_per_sec));
+    // The VAD works on longer chunks: most buffers produce no new answer, so
+    // keep the latest one until it has the next.
+    const auto& probabilities = vad_.chunkwise_voice_probabilities();
+    if (!probabilities.empty()) {
+      last_probability_ = static_cast<float>(probabilities.back());
+    }
+    return last_probability_;
   }
 
   std::atomic<webrtc::AudioTransport*> inner_{nullptr};
   std::atomic<bool> has_callback_{false};
   webrtc::Mutex mutex_;
   std::shared_ptr<CaptureLevelCallback> callback_ RTC_GUARDED_BY(mutex_);
+  // Capture thread only.
+  webrtc::VoiceActivityDetector vad_;
+  std::vector<int16_t> mono_;
+  float last_probability_ = -1.0f;
 };
 
 /// ADM Proxy that manages synthetic and platform audio modes.

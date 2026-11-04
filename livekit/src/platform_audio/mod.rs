@@ -1403,8 +1403,12 @@ impl PlatformAudio {
         impl<F: Fn(CaptureLevel) + Send + Sync> libwebrtc::peer_connection_factory::native::CaptureLevelObserver
             for Adapter<F>
         {
-            fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32) {
-                (self.0)(CaptureLevel { rms_dbfs, peak_dbfs });
+            fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32, speech_probability: f32) {
+                (self.0)(CaptureLevel {
+                    rms_dbfs,
+                    peak_dbfs,
+                    speech_probability: (speech_probability >= 0.0).then_some(speech_probability),
+                });
             }
         }
         self.handle.runtime.set_capture_level_observer(Arc::new(Adapter(callback)));
@@ -1417,14 +1421,18 @@ impl PlatformAudio {
     }
 }
 
-/// The level of one captured 10 ms microphone buffer, in dBFS: 0 is full
-/// scale, -100 is digital silence.
+/// One captured 10 ms microphone buffer: its level in dBFS (0 is full scale, -100 is digital
+/// silence) and whether it sounds like speech.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureLevel {
     /// Root-mean-square level of the buffer.
     pub rms_dbfs: f32,
     /// Level of the loudest sample in the buffer.
     pub peak_dbfs: f32,
+    /// WebRTC's voice activity detector (standalone GMM VAD combined with the pitch-based VAD):
+    /// the probability, 0..1, that the buffer holds speech. `None` until it has an answer (it
+    /// works on a few chunks of look-ahead) or when the buffer is not a whole 10 ms.
+    pub speech_probability: Option<f32>,
 }
 
 impl fmt::Debug for PlatformAudio {

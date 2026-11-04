@@ -77,15 +77,21 @@ pub mod ffi {
     extern "Rust" {
         type CaptureLevelWrapper;
 
-        fn on_level(self: &CaptureLevelWrapper, rms_dbfs: f32, peak_dbfs: f32);
+        fn on_level(
+            self: &CaptureLevelWrapper,
+            rms_dbfs: f32,
+            peak_dbfs: f32,
+            speech_probability: f32,
+        );
     }
 }
 
 /// Receives the level of every captured microphone buffer (10 ms), in dBFS
-/// (0 = full scale, -100 = silence). Called on the audio capture thread: be
-/// quick, never block.
+/// (0 = full scale, -100 = silence), and WebRTC's voice activity detector's
+/// estimate that the buffer holds speech (0..1; negative when it has none
+/// yet). Called on the audio capture thread: be quick, never block.
 pub trait CaptureLevelObserver: Send + Sync {
-    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32);
+    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32, speech_probability: f32);
 }
 
 pub struct CaptureLevelWrapper {
@@ -97,8 +103,8 @@ impl CaptureLevelWrapper {
         Self { observer }
     }
 
-    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32) {
-        self.observer.on_level(rms_dbfs, peak_dbfs);
+    fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32, speech_probability: f32) {
+        self.observer.on_level(rms_dbfs, peak_dbfs, speech_probability);
     }
 }
 

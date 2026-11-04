@@ -281,8 +281,8 @@ void AudioDeviceController::set_capture_level_observer(
   auto shared =
       std::make_shared<rust::Box<CaptureLevelWrapper>>(std::move(observer));
   adm_proxy_->SetCaptureLevelCallback(
-      [shared](float rms_dbfs, float peak_dbfs) {
-        (*shared)->on_level(rms_dbfs, peak_dbfs);
+      [shared](float rms_dbfs, float peak_dbfs, float speech_probability) {
+        (*shared)->on_level(rms_dbfs, peak_dbfs, speech_probability);
       });
 }
 
