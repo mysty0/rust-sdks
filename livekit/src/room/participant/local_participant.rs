@@ -398,6 +398,16 @@ impl LocalParticipant {
             req.audio_features.push(proto::AudioTrackFeature::TfPreconnectBuffer as i32);
         }
 
+        // Stereo is declared twice, as the server and the JS SDK expect: the audio feature here, and
+        // `stereo=1` in this track's m-line of the publisher's offer (see `PeerTransport`, which is
+        // told by `add_track` below). Only for audio.
+        if options.stereo && matches!(track, LocalTrack::Audio(_)) {
+            req.audio_features.push(proto::AudioTrackFeature::TfStereo as i32);
+            #[allow(deprecated)]
+            {
+                req.stereo = true;
+            }
+        }
         req.packet_trailer_features =
             options.frame_metadata_features.to_proto().into_iter().map(|f| f as i32).collect();
 

@@ -357,6 +357,8 @@ impl From<proto::TrackPublishOptions> for TrackPublishOptions {
                 .or(default_publish_options.audio_encoding),
             dtx: opts.dtx.unwrap_or(default_publish_options.dtx),
             red: opts.red.unwrap_or(default_publish_options.red),
+            // Not part of the FFI protocol (yet): publishes through FFI stay mono.
+            stereo: default_publish_options.stereo,
             simulcast: opts.simulcast.unwrap_or(default_publish_options.simulcast),
             stream: opts.stream.unwrap_or(default_publish_options.stream),
             simulcast_layers: default_publish_options.simulcast_layers,
