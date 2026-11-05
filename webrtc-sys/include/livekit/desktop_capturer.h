@@ -69,4 +69,5 @@ class DesktopFrame {
 };
 
 std::unique_ptr<DesktopCapturer> new_desktop_capturer(DesktopCapturerOptions options);
+bool initialize_pipewire();
 }  // namespace livekit_ffi

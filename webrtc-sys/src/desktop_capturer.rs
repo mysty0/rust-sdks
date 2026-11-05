@@ -53,6 +53,7 @@ pub mod ffi {
         type DesktopFrame;
 
         fn new_desktop_capturer(options: DesktopCapturerOptions) -> UniquePtr<DesktopCapturer>;
+        fn initialize_pipewire() -> bool;
         fn capture_frame(self: &DesktopCapturer);
         fn get_source_list(self: &DesktopCapturer) -> Vec<Source>;
         fn select_source(self: &DesktopCapturer, id: u64) -> bool;

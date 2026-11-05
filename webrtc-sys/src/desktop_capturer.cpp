@@ -17,10 +17,25 @@
 #include "livekit/desktop_capturer.h"
 
 #include "modules/desktop_capture/desktop_capture_options.h"
+#ifdef WEBRTC_USE_PIPEWIRE
+#include "modules/portal/pipewire_utils.h"
+#endif /* WEBRTC_USE_PIPEWIRE */
 
 using SourceList = webrtc::DesktopCapturer::SourceList;
 
 namespace livekit_ffi {
+
+bool initialize_pipewire() {
+#ifdef WEBRTC_USE_PIPEWIRE
+  // libwebrtc links its own `pw_*` entry points into the executable and fills
+  // them in lazily, by dlopen'ing libpipewire. Until that has happened they
+  // are null, and (being in the executable) they also shadow libpipewire for
+  // every other caller in the process. The result is cached by libwebrtc.
+  return webrtc::InitializePipeWire();
+#else
+  return false;
+#endif /* WEBRTC_USE_PIPEWIRE */
+}
 
 std::unique_ptr<DesktopCapturer> new_desktop_capturer(
     DesktopCapturerOptions options) {

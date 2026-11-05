@@ -78,6 +78,22 @@ impl DesktopCapturerOptions {
     }
 }
 
+/// Makes libwebrtc load PipeWire, so that the process can use `libpipewire` itself.
+///
+/// libwebrtc does not link PipeWire. It links *stubs* named after its functions (`pw_init`,
+/// `pw_stream_*`, ...) into the executable and fills them in by `dlopen`ing `libpipewire-0.3.so.0`
+/// the first time its own capturer needs it. A program that also calls PipeWire (through the
+/// `pipewire` crate, say) reaches those stubs rather than the library, since symbols of the
+/// executable come first, and crashes in a null function pointer if libwebrtc has not loaded the
+/// library yet, which is always the case on X11 and before the first Wayland capture.
+///
+/// Call this once, before the first PipeWire call of your own. It is idempotent (libwebrtc caches
+/// the answer). Returns `false` if libwebrtc was built without PipeWire or the library cannot be
+/// loaded; PipeWire must then not be used. Always `false` off Linux.
+pub fn initialize_pipewire() -> bool {
+    imp_dc::initialize_pipewire()
+}
+
 /// A desktop capturer for capturing screens or windows.
 pub struct DesktopCapturer {
     handle: imp_dc::DesktopCapturer,

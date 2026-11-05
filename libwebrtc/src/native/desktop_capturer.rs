@@ -84,6 +84,10 @@ impl DesktopCapturerOptions {
     }
 }
 
+pub(crate) fn initialize_pipewire() -> bool {
+    sys_dc::ffi::initialize_pipewire()
+}
+
 pub(crate) struct DesktopCapturer {
     sys_handle: UniquePtr<sys_dc::ffi::DesktopCapturer>,
     #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "glib-main-loop"))]
