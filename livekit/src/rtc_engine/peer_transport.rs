@@ -60,6 +60,10 @@ pub struct PeerTransport {
 
     /// Counts exits from `Connected`; see [`Self::note_connection_state`].
     disconnect_generation: AtomicU32,
+
+    /// Ids of the local audio tracks published as stereo. Their m-lines get `stereo=1` in every
+    /// offer ([`Self::munge_stereo_for_tracks`]).
+    stereo_tracks: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Debug for PeerTransport {
@@ -91,7 +95,19 @@ impl PeerTransport {
             })),
             connected_generation: AtomicU32::new(0),
             disconnect_generation: AtomicU32::new(0),
+            stereo_tracks: Mutex::new(Default::default()),
         }
+    }
+
+    /// The local audio track `track_id` is published as stereo: its m-line says so in the offers
+    /// from now on. Call before the offer that first carries the track is created.
+    pub fn add_stereo_track(&self, track_id: String) {
+        self.stereo_tracks.lock().insert(track_id);
+    }
+
+    /// The track is gone (unpublished): stop tracking it.
+    pub fn remove_stereo_track(&self, track_id: &str) {
+        self.stereo_tracks.lock().remove(track_id);
     }
 
     pub fn is_connected(&self) -> bool {
@@ -392,6 +408,67 @@ impl PeerTransport {
         munged
     }
 
+    /// Munge SDP to add `stereo=1;sprop-stereo=1` to the Opus parameters of the m-lines that carry
+    /// one of `track_ids` (matched against the `a=msid` track id), and of no other.
+    ///
+    /// Why the offer and not only `TF_STEREO` in the add-track request: the server answers with
+    /// the parameters of the codec it was offered, and libwebrtc sizes its Opus encoder from the
+    /// *answer* (`stereo=1` there means two channels). Without this the answer is
+    /// `minptime=10;useinbandfec=1` and a stereo source is sent as its mono average. Doing it per
+    /// track keeps microphone tracks mono (a stereo Opus stream for a mono voice costs bitrate).
+    fn munge_stereo_for_tracks(sdp: &str, track_ids: &std::collections::HashSet<String>) -> String {
+        if track_ids.is_empty() {
+            return sdp.to_string();
+        }
+        let uses_crlf = sdp.contains("\r\n");
+        let eol = if uses_crlf { "\r\n" } else { "\n" };
+        let lines: Vec<&str> =
+            if uses_crlf { sdp.split("\r\n").collect() } else { sdp.split('\n').collect() };
+
+        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        // Sections: [start, end) of each `m=` block.
+        let starts: Vec<usize> =
+            lines.iter().enumerate().filter(|(_, l)| l.starts_with("m=")).map(|(i, _)| i).collect();
+        for (n, &start) in starts.iter().enumerate() {
+            let end = starts.get(n + 1).copied().unwrap_or(lines.len());
+            if !lines[start].starts_with("m=audio") {
+                continue;
+            }
+            let section = &lines[start..end];
+            let carries_stereo_track = section.iter().any(|l| {
+                l.strip_prefix("a=msid:").is_some_and(|rest| {
+                    rest.split_whitespace().any(|token| track_ids.contains(token))
+                })
+            });
+            if !carries_stereo_track {
+                continue;
+            }
+            let opus_pts: Vec<&str> = section
+                .iter()
+                .filter_map(|l| l.trim().strip_prefix("a=rtpmap:"))
+                .filter_map(|rest| {
+                    let mut it = rest.split_whitespace();
+                    let (pt, codec) = (it.next()?, it.next()?);
+                    codec.starts_with("opus/48000").then_some(pt)
+                })
+                .collect();
+            for i in start..end {
+                for pt in &opus_pts {
+                    if lines[i].starts_with(&format!("a=fmtp:{pt} "))
+                        && !lines[i].contains("stereo=")
+                    {
+                        out[i].push_str(";stereo=1;sprop-stereo=1");
+                    }
+                }
+            }
+        }
+        let mut munged = out.join(eol);
+        if !munged.ends_with(eol) {
+            munged.push_str(eol);
+        }
+        munged
+    }
+
     /// Check if a codec string represents a video codec that should get start bitrate hint.
     fn is_video_codec(codec: &str) -> bool {
         codec.starts_with("VP8/90000")
@@ -553,6 +630,21 @@ impl PeerTransport {
                     Err(e) => {
                         log::warn!("Failed to parse stereo-munged SDP, using original: {e}");
                     }
+                }
+            }
+        }
+
+        // Stereo tracks (any mode): their own m-lines say `stereo=1`, see `munge_stereo_for_tracks`.
+        let stereo_tracks = self.stereo_tracks.lock().clone();
+        let stereo_munged = Self::munge_stereo_for_tracks(&sdp, &stereo_tracks);
+        if stereo_munged != sdp {
+            match SessionDescription::parse(&stereo_munged, offer.sdp_type()) {
+                Ok(parsed) => {
+                    offer = parsed;
+                    sdp = stereo_munged;
+                }
+                Err(e) => {
+                    log::warn!("Failed to parse the stereo-track-munged SDP, using original: {e}");
                 }
             }
         }
@@ -1112,5 +1204,69 @@ a=rtpmap:111 opus/48000/2\n\
 a=fmtp:111 minptime=10;stereo=1\n";
         let out = PeerTransport::munge_stereo_for_audio(sdp);
         assert_eq!(out.matches("stereo=1").count(), 1);
+    }
+
+    const TWO_MICS: &str = "v=0\n\
+o=- 0 0 IN IP4 127.0.0.1\n\
+s=-\n\
+t=0 0\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\n\
+a=mid:0\n\
+a=msid:stream-a mic-track\n\
+a=rtpmap:111 opus/48000/2\n\
+a=fmtp:111 minptime=10;useinbandfec=1\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\n\
+a=mid:1\n\
+a=msid:stream-b screen-sound\n\
+a=rtpmap:111 opus/48000/2\n\
+a=fmtp:111 minptime=10;useinbandfec=1\n\
+m=video 9 UDP/TLS/RTP/SAVPF 96\n\
+a=mid:2\n\
+a=rtpmap:96 VP8/90000\n\
+a=fmtp:96 x=1\n";
+
+    fn ids(list: &[&str]) -> std::collections::HashSet<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_stereo_tracks_m_line_gets_stereo() {
+        let out = PeerTransport::munge_stereo_for_tracks(TWO_MICS, &ids(&["screen-sound"]));
+        // The microphone's m-line is untouched: a stereo stream for a mono voice would cost bitrate.
+        assert!(out.contains("a=mid:0\na=msid:stream-a mic-track\na=rtpmap:111 opus/48000/2\na=fmtp:111 minptime=10;useinbandfec=1\n"));
+        assert!(out.contains("a=msid:stream-b screen-sound\na=rtpmap:111 opus/48000/2\na=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\n"));
+        assert_eq!(
+            out.matches(";stereo=1;sprop-stereo=1").count(),
+            1,
+            "exactly one m-line is changed"
+        );
+        assert!(out.contains("a=fmtp:96 x=1\n"), "video is never touched");
+    }
+
+    #[test]
+    fn no_stereo_tracks_leaves_the_offer_alone() {
+        assert_eq!(PeerTransport::munge_stereo_for_tracks(TWO_MICS, &ids(&[])), TWO_MICS);
+        assert_eq!(
+            PeerTransport::munge_stereo_for_tracks(TWO_MICS, &ids(&["not-in-this-offer"])),
+            TWO_MICS
+        );
+    }
+
+    #[test]
+    fn stereo_for_a_track_is_idempotent_and_keeps_crlf() {
+        let crlf = TWO_MICS.replace('\n', "\r\n");
+        let once = PeerTransport::munge_stereo_for_tracks(&crlf, &ids(&["screen-sound"]));
+        let twice = PeerTransport::munge_stereo_for_tracks(&once, &ids(&["screen-sound"]));
+        assert_eq!(once, twice);
+        assert!(
+            once.contains("\r\na=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n")
+        );
+        assert!(!once.replace("\r\n", "").contains('\n'), "line endings stay CRLF");
+    }
+
+    #[test]
+    fn a_track_id_must_match_whole_not_as_a_substring() {
+        let out = PeerTransport::munge_stereo_for_tracks(TWO_MICS, &ids(&["screen"]));
+        assert_eq!(out, TWO_MICS);
     }
 }

@@ -2006,6 +2006,12 @@ impl SessionInner {
             pendings_tracks.insert(cid.clone(), tx);
         }
 
+        // The offer that carries this track is created after this request; it must say `stereo=1`
+        // for the track's m-line (the server's answer mirrors the offer).
+        if req.audio_features.contains(&(proto::AudioTrackFeature::TfStereo as i32)) {
+            self.publisher_pc.add_stereo_track(cid.clone());
+        }
+
         self.signal_client.send(proto::signal_request::Message::AddTrack(req)).await;
 
         // Wait the result from the server (TrackInfo)
@@ -2025,6 +2031,7 @@ impl SessionInner {
         if let Some(track) = sender.track() {
             let mut pending_tracks = self.pending_tracks.lock();
             pending_tracks.remove(&track.id());
+            self.publisher_pc.remove_stereo_track(&track.id());
         }
 
         self.publisher_pc.peer_connection().remove_track(sender)?;

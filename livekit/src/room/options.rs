@@ -121,6 +121,14 @@ pub struct TrackPublishOptions {
     pub video_codec: VideoCodec,
     pub dtx: bool,
     pub red: bool,
+    /// Publish an audio track as stereo.
+    ///
+    /// Declares `TF_STEREO` to the server and puts `stereo=1;sprop-stereo=1` into the Opus
+    /// parameters of this track's m-line in the publisher's offer. Without it Opus is negotiated
+    /// mono whatever the source is (the answer carries no `stereo=1`), and both channels arrive
+    /// as their average. Set it for music or desktop sound, with a source that has two channels.
+    /// No effect on video.
+    pub stereo: bool,
     pub simulcast: bool,
     /// Custom simulcast layer presets (low, mid). When set, these override the
     /// SDK's built-in defaults which reduce fps on lower layers.
@@ -161,6 +169,7 @@ impl Default for TrackPublishOptions {
             video_codec: VideoCodec::VP8,
             dtx: true,
             red: true,
+            stereo: false,
             simulcast: true,
             simulcast_layers: None,
             source: TrackSource::Unknown,
