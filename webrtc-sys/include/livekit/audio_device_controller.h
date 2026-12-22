@@ -20,11 +20,13 @@
 
 #include "api/scoped_refptr.h"
 #include "livekit/adm_proxy.h"
+#include "livekit/capture_processor.h"
 #include "rust/cxx.h"
 
 namespace livekit_ffi {
 class AudioDeviceController;
 struct CaptureLevelWrapper;
+struct CaptureProcessorWrapper;
 }  // namespace livekit_ffi
 #include "webrtc-sys/src/audio_device_controller.rs.h"
 
@@ -35,7 +37,8 @@ class RtcRuntime;
 class AudioDeviceController {
  public:
   AudioDeviceController(std::shared_ptr<RtcRuntime> rtc_runtime,
-                        webrtc::scoped_refptr<AdmProxy> adm_proxy);
+                        webrtc::scoped_refptr<AdmProxy> adm_proxy,
+                        std::shared_ptr<CaptureProcessorSlot> capture_processor);
 
   // Device enumeration
   bool prepare_audio_device_enumeration() const;
@@ -95,6 +98,11 @@ class AudioDeviceController {
   void set_capture_level_observer(rust::Box<CaptureLevelWrapper> observer) const;
   void clear_capture_level_observer() const;
 
+  // Capture processor: rewrites the microphone signal after WebRTC's own
+  // processing (AEC, NS, AGC), right before the encoder.
+  void set_capture_processor(rust::Box<CaptureProcessorWrapper> processor) const;
+  void clear_capture_processor() const;
+
  private:
   // The AdmProxy marshals its calls onto the runtime's worker thread, keep
   // the runtime (and its threads) alive as long as Rust can reach the proxy.
@@ -103,6 +111,7 @@ class AudioDeviceController {
   // the worker thread, which must still be running at that point.
   std::shared_ptr<RtcRuntime> rtc_runtime_;
   webrtc::scoped_refptr<AdmProxy> adm_proxy_;
+  std::shared_ptr<CaptureProcessorSlot> capture_processor_;
 };
 
 }  // namespace livekit_ffi

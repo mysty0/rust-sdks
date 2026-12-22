@@ -334,6 +334,21 @@ impl LkRuntime {
     pub(crate) fn clear_capture_level_observer(&self) {
         self.pc_factory.clear_capture_level_observer()
     }
+
+    /// Run `processor` on the microphone signal after WebRTC's own processing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_capture_processor(
+        &self,
+        processor: Arc<dyn libwebrtc::peer_connection_factory::native::CaptureProcessor>,
+    ) {
+        self.pc_factory.set_capture_processor(processor)
+    }
+
+    /// Stop processing the microphone signal.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_capture_processor(&self) {
+        self.pc_factory.clear_capture_processor()
+    }
 }
 
 #[cfg(test)]

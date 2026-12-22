@@ -18,7 +18,9 @@ use cxx::{SharedPtr, UniquePtr};
 use lazy_static::lazy_static;
 use parking_lot::Mutex;
 use webrtc_sys::{
-    audio_device_controller::{CaptureLevelObserver, CaptureLevelWrapper},
+    audio_device_controller::{
+        CaptureLevelObserver, CaptureLevelWrapper, CaptureProcessor, CaptureProcessorWrapper,
+    },
     peer_connection_factory as sys_pcf, rtc_error as sys_err, webrtc as sys_rtc,
 };
 
@@ -420,6 +422,19 @@ impl PeerConnectionFactory {
     /// Stop reporting capture levels.
     pub fn clear_capture_level_observer(&self) {
         self.sys_handle.audio_device().clear_capture_level_observer()
+    }
+
+    /// Run `processor` on the microphone signal after WebRTC's own processing
+    /// (replaces any earlier processor). See [`CaptureProcessor`].
+    pub fn set_capture_processor(&self, processor: Arc<dyn CaptureProcessor>) {
+        self.sys_handle
+            .audio_device()
+            .set_capture_processor(Box::new(CaptureProcessorWrapper::new(processor)))
+    }
+
+    /// Leave the microphone signal as WebRTC's processing made it.
+    pub fn clear_capture_processor(&self) {
+        self.sys_handle.audio_device().clear_capture_processor()
     }
 }
 

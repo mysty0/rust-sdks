@@ -86,6 +86,12 @@ pub mod ffi {
             observer: Box<CaptureLevelWrapper>,
         );
         fn clear_capture_level_observer(self: &AudioDeviceController);
+
+        fn set_capture_processor(
+            self: &AudioDeviceController,
+            processor: Box<CaptureProcessorWrapper>,
+        );
+        fn clear_capture_processor(self: &AudioDeviceController);
     }
 
     extern "Rust" {
@@ -97,6 +103,10 @@ pub mod ffi {
             peak_dbfs: f32,
             speech_probability: f32,
         );
+
+        type CaptureProcessorWrapper;
+
+        fn process(self: &CaptureProcessorWrapper, samples: &mut [f32]);
     }
 }
 
@@ -119,6 +129,29 @@ impl CaptureLevelWrapper {
 
     fn on_level(&self, rms_dbfs: f32, peak_dbfs: f32, speech_probability: f32) {
         self.observer.on_level(rms_dbfs, peak_dbfs, speech_probability);
+    }
+}
+
+/// Rewrites the microphone signal after WebRTC's own processing (echo cancellation, noise
+/// suppression, gain control) and right before the encoder.
+///
+/// `samples` is one 10 ms mono frame: 480 samples at 48 kHz, whatever the device runs at, as floats
+/// in the 16-bit range (-32768..32767). Called on the audio capture thread: never block.
+pub trait CaptureProcessor: Send + Sync {
+    fn process(&self, samples: &mut [f32]);
+}
+
+pub struct CaptureProcessorWrapper {
+    processor: std::sync::Arc<dyn CaptureProcessor>,
+}
+
+impl CaptureProcessorWrapper {
+    pub fn new(processor: std::sync::Arc<dyn CaptureProcessor>) -> Self {
+        Self { processor }
+    }
+
+    fn process(&self, samples: &mut [f32]) {
+        self.processor.process(samples);
     }
 }
 

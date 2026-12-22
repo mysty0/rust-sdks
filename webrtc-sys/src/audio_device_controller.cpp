@@ -23,8 +23,11 @@ namespace livekit_ffi {
 
 AudioDeviceController::AudioDeviceController(
     std::shared_ptr<RtcRuntime> rtc_runtime,
-    webrtc::scoped_refptr<AdmProxy> adm_proxy)
-    : rtc_runtime_(std::move(rtc_runtime)), adm_proxy_(std::move(adm_proxy)) {}
+    webrtc::scoped_refptr<AdmProxy> adm_proxy,
+    std::shared_ptr<CaptureProcessorSlot> capture_processor)
+    : rtc_runtime_(std::move(rtc_runtime)),
+      adm_proxy_(std::move(adm_proxy)),
+      capture_processor_(std::move(capture_processor)) {}
 
 bool AudioDeviceController::prepare_audio_device_enumeration() const {
   return adm_proxy_->PrepareAudioDeviceEnumeration();
@@ -323,6 +326,19 @@ void AudioDeviceController::set_capture_level_observer(
 
 void AudioDeviceController::clear_capture_level_observer() const {
   adm_proxy_->SetCaptureLevelCallback(nullptr);
+}
+
+void AudioDeviceController::set_capture_processor(
+    rust::Box<CaptureProcessorWrapper> processor) const {
+  auto shared = std::make_shared<rust::Box<CaptureProcessorWrapper>>(
+      std::move(processor));
+  capture_processor_->set([shared](float* samples, size_t count) {
+    (*shared)->process(rust::Slice<float>(samples, count));
+  });
+}
+
+void AudioDeviceController::clear_capture_processor() const {
+  capture_processor_->set(nullptr);
 }
 
 }  // namespace livekit_ffi

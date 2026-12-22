@@ -233,7 +233,7 @@ mod tests {
 pub mod native {
     use std::sync::Arc;
 
-    pub use webrtc_sys::audio_device_controller::CaptureLevelObserver;
+    pub use webrtc_sys::audio_device_controller::{CaptureLevelObserver, CaptureProcessor};
 
     use super::PeerConnectionFactory;
     use crate::{
@@ -311,6 +311,11 @@ pub mod native {
         // on the capture thread, before audio processing.
         fn set_capture_level_observer(&self, observer: Arc<dyn CaptureLevelObserver>);
         fn clear_capture_level_observer(&self);
+
+        // Capture processor: rewrites the microphone signal after WebRTC's own
+        // processing (AEC, NS, AGC), right before the encoder.
+        fn set_capture_processor(&self, processor: Arc<dyn CaptureProcessor>);
+        fn clear_capture_processor(&self);
     }
 
     impl PeerConnectionFactoryExt for PeerConnectionFactory {
@@ -460,6 +465,14 @@ pub mod native {
 
         fn clear_capture_level_observer(&self) {
             self.handle.clear_capture_level_observer()
+        }
+
+        fn set_capture_processor(&self, processor: Arc<dyn CaptureProcessor>) {
+            self.handle.set_capture_processor(processor)
+        }
+
+        fn clear_capture_processor(&self) {
+            self.handle.clear_capture_processor()
         }
     }
 }

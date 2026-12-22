@@ -37,6 +37,7 @@
 #include "api/audio_options.h"
 #include "livekit/adm_proxy.h"
 #include "livekit/audio_track.h"
+#include "livekit/capture_processor.h"
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
@@ -181,8 +182,9 @@ PeerConnectionFactory::PeerConnectionFactory(
     return webrtc::make_ref_counted<livekit_ffi::AdmProxy>(
         env_, rtc_runtime_->worker_thread());
   });
-  audio_device_ =
-      std::make_shared<AudioDeviceController>(rtc_runtime_, adm_proxy_);
+  auto capture_processor = std::make_shared<CaptureProcessorSlot>();
+  audio_device_ = std::make_shared<AudioDeviceController>(
+      rtc_runtime_, adm_proxy_, capture_processor);
 
   dependencies.adm = adm_proxy_;
 
@@ -192,7 +194,11 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-  dependencies.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+  auto audio_processing_builder =
+      std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+  audio_processing_builder->SetCapturePostProcessing(
+      std::make_unique<CapturePostProcessor>(std::move(capture_processor)));
+  dependencies.audio_processing_builder = std::move(audio_processing_builder);
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =

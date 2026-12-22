@@ -1407,6 +1407,44 @@ impl PlatformAudio {
     pub fn clear_capture_level_callback(&self) {
         self.handle.runtime.clear_capture_level_observer();
     }
+
+    /// Runs `processor` on every captured microphone frame, replacing any
+    /// earlier processor.
+    ///
+    /// It gets the signal after echo cancellation, noise suppression and gain
+    /// control, right before the encoder, and rewrites it in place. This is
+    /// the place for an application's own noise suppression or gain: the echo
+    /// canceller has already seen the microphone as the device delivered it.
+    ///
+    /// Each call is one 10 ms mono frame of 480 samples at 48 kHz, whatever
+    /// rate the device runs at, as floats in the 16-bit range
+    /// (-32768..32767). It covers device tracks only, not audio pushed
+    /// through a `NativeAudioSource`.
+    ///
+    /// `processor` runs on the audio capture thread: never block in it. There
+    /// is one per process, shared by every [`PlatformAudio`] clone; remove it
+    /// with [`clear_capture_processor`](Self::clear_capture_processor).
+    pub fn set_capture_processor(&self, processor: impl FnMut(&mut [f32]) + Send + 'static) {
+        // The audio processing module never runs two frames at once, so the
+        // lock is never contended: it only turns `&self` into `&mut F`.
+        struct Adapter<F>(parking_lot::Mutex<F>);
+        impl<F: FnMut(&mut [f32]) + Send> libwebrtc::peer_connection_factory::native::CaptureProcessor
+            for Adapter<F>
+        {
+            fn process(&self, samples: &mut [f32]) {
+                (self.0.lock())(samples);
+            }
+        }
+        self.handle
+            .runtime
+            .set_capture_processor(Arc::new(Adapter(parking_lot::Mutex::new(processor))));
+    }
+
+    /// Removes the processor set by
+    /// [`set_capture_processor`](Self::set_capture_processor).
+    pub fn clear_capture_processor(&self) {
+        self.handle.runtime.clear_capture_processor();
+    }
 }
 
 /// One captured 10 ms microphone buffer: its level in dBFS (0 is full scale, -100 is digital
