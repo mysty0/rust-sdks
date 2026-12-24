@@ -32,6 +32,23 @@
 
 namespace livekit_ffi {
 
+#if defined(WEBRTC_WIN)
+namespace {
+
+// AudioDeviceWindowsCore treats kDefaultCommunicationDevice (-1) as
+// ERole::eCommunications, which triggers Windows' 80% Communications
+// auto-ducking on other apps' audio. Normalize to kDefaultDevice (-2 /
+// ERole::eConsole) everywhere so WebRTC opens console-role WASAPI streams.
+webrtc::AudioDeviceModule::WindowsDeviceType NormalizeWindowsDeviceType(
+    webrtc::AudioDeviceModule::WindowsDeviceType device) {
+  return device == webrtc::AudioDeviceModule::kDefaultCommunicationDevice
+             ? webrtc::AudioDeviceModule::kDefaultDevice
+             : device;
+}
+
+}  // namespace
+#endif
+
 AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread)
     : env_(env),
       worker_thread_(worker_thread) {
@@ -136,6 +153,20 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
     return false;
   }
 
+#if defined(WEBRTC_WIN)
+  // AudioDeviceWindowsCore constructs with _inputDevice/_outputDevice set to -1
+  // (kDefaultCommunicationDevice / ERole::eCommunications). Override that
+  // constructor default with kDefaultDevice (ERole::eConsole) whenever no
+  // device has been selected yet so Windows Communications auto-ducking never
+  // engages.
+  if (!selected_playout_device_.has_value()) {
+    platform_adm_->SetPlayoutDevice(webrtc::AudioDeviceModule::kDefaultDevice);
+  }
+  if (!selected_recording_device_.has_value()) {
+    platform_adm_->SetRecordingDevice(webrtc::AudioDeviceModule::kDefaultDevice);
+  }
+#endif
+
   // WebRTC registered its audio transport before the ADM existed,
   // pass it along so recorded audio actually reaches the pipeline
   // (through the capture-level tap, which forwards it unchanged)
@@ -150,6 +181,12 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
       if (const auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
         selected_playout_device_ = SelectionForIndex(false, *index);
       }
+    } else {
+#if defined(WEBRTC_WIN)
+      // Do not leave AudioDeviceWindowsCore at its constructor -1 default if a
+      // previously cached device disappeared before re-creation.
+      platform_adm_->SetPlayoutDevice(webrtc::AudioDeviceModule::kDefaultDevice);
+#endif
     }
   }
   if (selected_recording_device_.has_value()) {
@@ -157,6 +194,11 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
       if (const auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
         selected_recording_device_ = SelectionForIndex(true, *index);
       }
+    } else {
+#if defined(WEBRTC_WIN)
+      platform_adm_->SetRecordingDevice(
+          webrtc::AudioDeviceModule::kDefaultDevice);
+#endif
     }
   }
 
@@ -180,8 +222,12 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
 bool AdmProxy::PrepareAudioDeviceEnumeration() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    // Unlike AcquirePlatformAdm, enumeration must never switch active audio
-    // modes, even when recording/playout were enabled by an earlier user.
+    // Unlike AcquirePlatformAdm, enumeration never increments the ref count and
+    // never starts playout or recording (IsPlatformPlayoutActive() and
+    // RecordingAdm() stay false/nullptr while ref_count == 0, even if a Room is
+    // alive in synthetic mode). The ADM remains initialized so the immediately
+    // following PlayoutDevices()/RecordingDevices() FFI calls can query it; on
+    // desktop, releasing an active call via ReleasePlatformAdm() tears it down.
     return EnsurePlatformAdmCreated();
   });
 }
@@ -223,12 +269,43 @@ void AdmProxy::ReleasePlatformAdm() {
 
     platform_adm_ref_count_--;
 
-    // If ref_count reaches 0, switch back from platform ADM to synthetic mode
-    // Note: We do NOT terminate the Platform ADM - it stays alive until destructor.
-    // This avoids iOS KVO race conditions from re-creating the ADM.
+    // If ref_count reaches 0, stop any active/initialized platform streams,
+    // hand playout back to synthetic_adm_ if WebRTC is still playing, and on
+    // desktop terminate + destroy platform_adm_ so no OS audio streams or
+    // Bluetooth HFP handles linger while idle.
+    // Mobile keeps platform_adm_ alive until ~AdmProxy() to avoid iOS KVO
+    // race conditions from re-creating the ADM.
     if (platform_adm_ref_count_ == 0) {
-      SwitchPlayoutMode();
-      SwitchRecordingAdm();
+      recording_enabled_ = false;
+      playout_enabled_ = false;
+
+      if (platform_adm_) {
+        if (platform_adm_->Recording() ||
+            platform_adm_->RecordingIsInitialized()) {
+          platform_adm_->StopRecording();
+        }
+        if (platform_adm_->Playing() ||
+            platform_adm_->PlayoutIsInitialized()) {
+          platform_adm_->StopPlayout();
+        }
+      }
+
+      recording_ = false;
+
+      if (playing_ && synthetic_adm_) {
+        synthetic_adm_->StartPlayout();
+      }
+
+#if !defined(WEBRTC_IOS) && !defined(__ANDROID__)
+      if (platform_adm_) {
+        if (audio_observer_) {
+          platform_adm_->SetObserver(nullptr);
+        }
+        platform_adm_->RegisterAudioCallback(nullptr);
+        platform_adm_->Terminate();
+        platform_adm_ = nullptr;
+      }
+#endif
     }
   });
 }
@@ -449,8 +526,13 @@ int32_t AdmProxy::ApplyDeviceSelection(bool recording,
                      : platform_adm_->SetPlayoutDevice(*index);
   }
   if (const auto* role = std::get_if<WindowsDeviceType>(&selection)) {
-    return recording ? platform_adm_->SetRecordingDevice(*role)
-                     : platform_adm_->SetPlayoutDevice(*role);
+#if defined(WEBRTC_WIN)
+    const WindowsDeviceType normalized = NormalizeWindowsDeviceType(*role);
+#else
+    const WindowsDeviceType normalized = *role;
+#endif
+    return recording ? platform_adm_->SetRecordingDevice(normalized)
+                     : platform_adm_->SetPlayoutDevice(normalized);
   }
   const auto& target_guid = std::get<std::string>(selection);
   const auto count = recording ? platform_adm_->RecordingDevices()
@@ -478,11 +560,12 @@ uint32_t AdmProxy::SwitchAudioDevice(
     }
     auto& selection = recording ? selected_recording_device_
                                 : selected_playout_device_;
-    // The Windows ADM starts with the communications role before the first
-    // explicit selection. Preserve that role rather than replacing it with zero.
+    // On Windows, default endpoints are normalized to the console role
+    // (kDefaultDevice / ERole::eConsole) to avoid Communications auto-ducking.
+    // Preserve that role rather than replacing it with zero.
 #if defined(WEBRTC_WIN)
     const auto previous = selection.value_or(
-        DeviceSelection(webrtc::AudioDeviceModule::kDefaultCommunicationDevice));
+        DeviceSelection(webrtc::AudioDeviceModule::kDefaultDevice));
 #else
     const auto previous = selection.value_or(DeviceSelection(uint16_t{0}));
 #endif
@@ -529,8 +612,14 @@ int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
 int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    if (platform_adm_ && platform_adm_->SetPlayoutDevice(device) != 0) return -1;
-    selected_playout_device_ = DeviceSelection(device);
+#if defined(WEBRTC_WIN)
+    const WindowsDeviceType normalized = NormalizeWindowsDeviceType(device);
+#else
+    const WindowsDeviceType normalized = device;
+#endif
+    if (platform_adm_ && platform_adm_->SetPlayoutDevice(normalized) != 0)
+      return -1;
+    selected_playout_device_ = DeviceSelection(normalized);
     return 0;
   });
 }
@@ -548,8 +637,14 @@ int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
 int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
-    if (platform_adm_ && platform_adm_->SetRecordingDevice(device) != 0) return -1;
-    selected_recording_device_ = DeviceSelection(device);
+#if defined(WEBRTC_WIN)
+    const WindowsDeviceType normalized = NormalizeWindowsDeviceType(device);
+#else
+    const WindowsDeviceType normalized = device;
+#endif
+    if (platform_adm_ && platform_adm_->SetRecordingDevice(normalized) != 0)
+      return -1;
+    selected_recording_device_ = DeviceSelection(normalized);
     return 0;
   });
 }
